@@ -1,0 +1,13 @@
+# Architecture / v0.1
+
+ProjectはPhase / Task / Artifactの集合。Phaseは工程ガイドを持ち、Taskは工程に所属し、Artifactは工程および任意のTaskに紐づく。IDは表示順と独立。Phase.depends と Task.depends はDAG、Phase.verifiesは独立した検証関係、Artifact.relatedは成果物間の参照。削除時は関連参照を整理する。
+
+現在は schema version 1 の JSONをlocalStorageに保存。保存・インポート時に検証。将来は永続化をRepositoryインターフェースに抽出し、IndexedDBとセルフホストAPIを実装する。テンプレートと実行データは別々のバージョンを持たせる。
+
+進捗は完了タスク件数 / 全件数。工程完了は1件以上のタスクが全完了し、全登録成果物が承認済み、標準成果物指定時は成果物が1件以上あること。依存違反は警告であり工程をロックしない。成果物の厳密な照合・レビュー項目の自動判定は未実装。
+
+外部連携は現在HTTP(S)参照URLのみ。将来はプロバイダごとに認証・ファイル選択・作成・取得・バージョン確認などの能力を定義する。OAuthトークンをエクスポートJSONやlocalStorageに保存しない。秘密情報は暗号化・最小権限・セッション保護を別途設計。外部編集の競合を検出し無断上書きしない。外部成果物の権限はプロバイダ側に従う。
+
+## Shared project data (v0.1.3)
+
+`projectInfo` stores common project settings. `records` contains schema-driven record collections defined by `recordDefs`; references store stable IDs, not display labels. `validateKnowledge` migrates older v1 JSON and validates required references, date fields and unique IDs/codes. `reportDefs` maps document types to categories and default standard phase IDs independently of phase ordering. `generateDocument` renders Markdown on demand from source data; saved artifacts remain snapshots. Mermaid code is exported, not executed in-app. Existing local drafts can be explicitly replaced, while approved and in-review documents remain unchanged.
