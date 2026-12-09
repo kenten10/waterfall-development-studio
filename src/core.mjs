@@ -31,6 +31,16 @@ export function template(type='v', demo=false){
  return {version:VERSION,name:demo?'在庫管理システム（サンプル）':'新規プロジェクト',phases,tasks,artifacts,features,testCases,projectInfo:emptyProjectInfo(),records:emptyRecords(),testPlan:{environment:'',approach:'',criteria:''},updatedAt:new Date().toISOString()};
 }
 export function moveItem(arr,id,delta){const i=arr.findIndex(x=>x.id===id);if(i<0||i+delta<0||i+delta>=arr.length)return arr;const next=[...arr];[next[i],next[i+delta]]=[next[i+delta],next[i]];return next}
+export function moveItemBefore(items, id, beforeId = null) {
+ const from = items.findIndex(item => item.id === id);
+ const before = beforeId === null ? items.length : items.findIndex(item => item.id === beforeId);
+ const to = from < before ? before - 1 : before;
+ if (from < 0 || before < 0 || from === to) return items;
+ const reordered = [...items];
+ reordered.splice(from, 1);
+ reordered.splice(to, 0, items[from]);
+ return reordered;
+}
 export function cycle(items){const map=new Map(items.map(x=>[x.id,x.depends??[]])),visiting=new Set(),done=new Set();function visit(id){if(visiting.has(id))return true;if(done.has(id))return false;visiting.add(id);for(const d of map.get(id)??[])if(visit(d))return true;visiting.delete(id);done.add(id);return false}return items.some(x=>visit(x.id))}
 export const safeUrl = s => {try {const u=new URL(s);return ['https:','http:'].includes(u.protocol)?u.href:''}catch{return ''}};
 export function phaseState(p,id){const phase=p.phases.find(x=>x.id===id);if(!phase)return '未着手';const t=p.tasks.filter(x=>x.phaseId===id),a=p.artifacts.filter(x=>x.phaseId===id);if(t.length&&t.every(x=>x.status==='完了')&&a.every(x=>x.status==='承認済')&&(!phase.artifact||a.length))return '完了';return t.some(x=>x.status!=='未着手')||a.some(x=>x.status!=='下書き')?'進行中':'未着手'}

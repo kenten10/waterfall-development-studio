@@ -1,4 +1,4 @@
-import {uid,statuses,artifactStatuses,template,moveItem,validate,removePhase,removeTask,removeArtifact,phaseState,phaseFlow,warnings,safeUrl,dateOffset,testLevels,testStatuses,documentKinds,testSummary,generateDocument,documentGroups,reportDefs,projectFields,recordDefs,recordList,recordLabel,cardinalities,referenceUsers,removeRecord,documentsForPhase} from './core.mjs';
+import {uid,statuses,artifactStatuses,template,moveItem,moveItemBefore,validate,removePhase,removeTask,removeArtifact,phaseState,phaseFlow,warnings,safeUrl,dateOffset,testLevels,testStatuses,documentKinds,testSummary,generateDocument,documentGroups,reportDefs,projectFields,recordDefs,recordList,recordLabel,cardinalities,referenceUsers,removeRecord,documentsForPhase} from './core.mjs';
 const $=s=>document.querySelector(s), key='waterfall-workbench-v1';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const E=esc;const menus=[['dashboard','▦','ホーム'],['process','◇','開発プロセス'],['tasks','☷','タスク・WBS'],['schedule','▤','スケジュール'],['artifacts','▧','成果物'],['data','▤','設計・管理データ'],['documents','▤','文書生成・テスト'],['quality','✓','品質・検証'],['settings','⚙','設定・連携']];
@@ -12,7 +12,18 @@ const empty=s=>`<div class="empty">${E(s)}</div>`;
 const head=(ey,title,desc,actions='')=>`<div class="page-head"><div><div class="eyebrow">${E(ey)}</div><h1>${E(title)}</h1><p class="muted">${E(desc)}</p></div><div class="actions">${actions}</div></div>`;
 function save(next){p={...validate(next),updatedAt:new Date().toISOString()};try{localStorage.setItem(key,JSON.stringify(p));$('#saveState').textContent='ローカル保存済み'}catch{$('#saveState').textContent='保存不可・JSON出力推奨'}render()}
 function go(next){page=next;filter='';render()}
-function render(){if(!p.phases.some(x=>x.id===selected))selected=p.phases[0]?.id;$('#projectName').textContent=p.name;$('#nav').innerHTML=menus.map(([id,ic,n])=>`<button data-action="nav" data-id="${id}" class="${page===id?'active':''}" ${page===id?'aria-current="page"':''}><span class="nav-icon" aria-hidden="true">${ic}</span>${n}</button>`).join('');$('#main').innerHTML=({dashboard,process:processPage,tasks:tasksPage,schedule,artifacts:artifactsPage,documents:documentsPage,data:dataPage,quality,settings}[page])();}
+function render() {
+ clearPhaseDrag();
+ if (!p.phases.some(ph => ph.id === selected)) {
+  selected = p.phases[0]?.id;
+  if (page === 'phaseDetail') page = 'process';
+ }
+ const activePage = page === 'phaseDetail' ? 'process' : page;
+ $('#projectName').textContent = p.name;
+ $('#nav').innerHTML = menus.map(([id, ic, name]) => `<button data-action="nav" data-id="${id}" class="${activePage === id ? 'active' : ''}" ${activePage === id ? 'aria-current="page"' : ''}><span class="nav-icon" aria-hidden="true">${ic}</span>${name}</button>`).join('');
+ const pages = {dashboard, process: processPage, phaseDetail: phaseDetailPage, tasks: tasksPage, schedule, artifacts: artifactsPage, documents: documentsPage, data: dataPage, quality, settings};
+ $('#main').innerHTML = pages[page]();
+}
 const roleLabel = {
  done: '完了',
  current: '現在の工程',
@@ -51,7 +62,176 @@ function dashboard() {
     ${btn('開発プロセスを開く', 'nav', 'process')}</div>`}
   </section>`;
 }
-function processPage(){const ph=p.phases.find(x=>x.id===selected);return head('PROCESS DESIGN','開発プロセス','工程の表示順・実行依存・検証関係は個別に変更できます。',btn('＋ 工程','edit-phase','','primary'))+`<div class="process-layout"><section class="card"><h2>工程一覧</h2><div class="phase-list">${p.phases.map((x,i)=>`<div class="phase-row ${x.id===selected?'selected':''}"><button class="phase-select" data-action="phase" data-id="${E(x.id)}"><small>${String(i+1).padStart(2,'0')} · ${E(phaseState(p,x.id))}</small>${E(x.name)}</button><button class="icon" aria-label="${E(x.name)}を上へ" data-action="up" data-id="${E(x.id)}" ${i===0?'disabled':''}>↑</button><button class="icon" aria-label="${E(x.name)}を下へ" data-action="down" data-id="${E(x.id)}" ${i===p.phases.length-1?'disabled':''}>↓</button></div>`).join('')||empty('工程を追加してください')}</div></section><section class="card">${ph?`<div class="page-head"><div><div class="eyebrow">PHASE GUIDE</div><h2 id="phase-detail-title" tabindex="-1">${E(ph.name)} ${chip(phaseState(p,ph.id))}</h2></div><div class="actions">${btn('編集','edit-phase',ph.id)}${btn('削除','delete-phase',ph.id,'danger')}</div></div><div class="guide-block"><h3>目的 / WHY</h3><p>${E(ph.why)||'未設定'}</p></div><div class="guide-block"><h3>進め方 / HOW</h3><p>${E(ph.how)||'未設定'}</p></div><div class="guide-block"><h3>成果物 / OUTPUT</h3><p>${E(ph.artifact)||'指定なし'}${ph.outline?`<br><span class="muted">記載項目：${E(ph.outline)}</span>`:''}</p>${p.artifacts.filter(a=>a.phaseId===ph.id).map(a=>`<div class="list-row"><span>${E(a.name)} ${chip(a.status)}</span>${btn('編集','edit-artifact',a.id)}</div>`).join('')}${btn('＋ 成果物','new-artifact',ph.id)}${phaseDocumentPanel(ph)}</div><div class="guide-block"><h3>完了条件 / CHECK</h3><p>${E(ph.check)||'未設定'}</p></div><div class="guide-block"><h3>実行依存・検証関係</h3><p>先行工程：${E(ph.depends.map(phaseName).join('、')||'なし')}</p><p>検証対象：${E(ph.verifies.map(phaseName).join('、')||'なし')}</p></div><div class="guide-block"><h3>関連タスク</h3>${p.tasks.filter(t=>t.phaseId===ph.id).map(t=>`<div class="list-row"><span>${E(t.name)} ${chip(t.status)}</span>${btn('編集','edit-task',t.id)}</div>`).join('')}${btn('＋ タスク','new-task',ph.id)}</div>`:empty('工程を選択してください')}</section></div>`}
+function processPage() {
+ const canReorder = p.phases.length > 1;
+ return head('PROCESS DESIGN', '開発プロセス', '工程の目的や手順を確認し、プロジェクトに合わせて工程を編集します。', btn('＋ 工程', 'edit-phase', '', 'primary')) + `
+  <section class="card" aria-labelledby="phase-list-title">
+   <h2 id="phase-list-title">工程一覧</h2>
+   ${canReorder ? '<p id="phase-sort-help" class="muted">ハンドルをドラッグして並べ替えます。キーボードではハンドルにフォーカスして上下キーで移動できます。</p>' : ''}
+   ${p.phases.length ? `<ol class="phase-list" role="list">
+    ${p.phases.map((phase, index) => `
+     <li class="phase-row" data-phase-id="${E(phase.id)}">
+      ${canReorder ? `<button type="button" class="phase-handle" aria-label="${index + 1}番目、${E(phase.name)}の並べ替え" aria-describedby="phase-sort-help" aria-keyshortcuts="ArrowUp ArrowDown"><span aria-hidden="true"></span></button>` : ''}
+      <button type="button" class="phase-select" data-action="phase" data-id="${E(phase.id)}">
+       <span class="phase-position" aria-hidden="true">${String(index + 1).padStart(2, '0')}</span>
+       <strong>${E(phase.name)}</strong>
+       ${chip(phaseState(p, phase.id))}
+       <span class="phase-chevron" aria-hidden="true">›</span>
+      </button>
+     </li>`).join('')}
+   </ol>` : empty('工程を追加してください')}
+  </section>`;
+}
+
+function phaseDetailPage() {
+ const ph = p.phases.find(phase => phase.id === selected);
+ return `
+  <div class="actions phase-back">${btn('← 工程一覧に戻る', 'phase-list')}</div>
+  <section class="card phase-detail" aria-labelledby="phase-detail-title">
+   <div class="page-head">
+    <div>
+     <div class="eyebrow">PHASE GUIDE</div>
+     <h1 id="phase-detail-title" tabindex="-1">${E(ph.name)} ${chip(phaseState(p, ph.id))}</h1>
+    </div>
+    <div class="actions">${btn('編集', 'edit-phase', ph.id)}${btn('削除', 'delete-phase', ph.id, 'danger')}</div>
+   </div>
+   <div class="guide-block"><h2>目的 / WHY</h2><p>${E(ph.why) || '未設定'}</p></div>
+   <div class="guide-block"><h2>進め方 / HOW</h2><p>${E(ph.how) || '未設定'}</p></div>
+   <div class="guide-block">
+    <h2>成果物 / OUTPUT</h2>
+    <p>${E(ph.artifact) || '指定なし'}${ph.outline ? `<br><span class="muted">記載項目：${E(ph.outline)}</span>` : ''}</p>
+    ${p.artifacts.filter(a => a.phaseId === ph.id).map(a => `<div class="list-row"><span>${E(a.name)} ${chip(a.status)}</span>${btn('編集', 'edit-artifact', a.id)}</div>`).join('')}
+    ${btn('＋ 成果物', 'new-artifact', ph.id)}
+    ${phaseDocumentPanel(ph)}
+   </div>
+   <div class="guide-block"><h2>完了条件 / CHECK</h2><p>${E(ph.check) || '未設定'}</p></div>
+   <div class="guide-block">
+    <h2>実行依存・検証関係</h2>
+    <p>先行工程：${E(ph.depends.map(phaseName).join('、') || 'なし')}</p>
+    <p>検証対象：${E(ph.verifies.map(phaseName).join('、') || 'なし')}</p>
+   </div>
+   <div class="guide-block">
+    <h2>関連タスク</h2>
+    ${p.tasks.filter(t => t.phaseId === ph.id).map(t => `<div class="list-row"><span>${E(t.name)} ${chip(t.status)}</span>${btn('編集', 'edit-task', t.id)}</div>`).join('')}
+    ${btn('＋ タスク', 'new-task', ph.id)}
+   </div>
+  </section>`;
+}
+
+function showPhaseList() {
+ go('process');
+ const card = [...document.querySelectorAll('.phase-select')].find(button => button.dataset.id === selected);
+ (card ?? $('#main')).focus();
+}
+
+let phaseDrag = null;
+
+function clearPhaseDrag() {
+ const drag = phaseDrag;
+ if (!drag) return;
+ phaseDrag = null;
+ cancelAnimationFrame(drag.frame);
+ drag.source.classList.remove('phase-dragging');
+ drag.target?.row.removeAttribute('data-drop-position');
+ if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId);
+}
+
+function updatePhaseDrop(drag) {
+ const bounds = drag.list.getBoundingClientRect();
+ let target;
+ if (drag.x >= bounds.left && drag.x <= bounds.right && drag.y >= bounds.top && drag.y <= bounds.bottom) {
+  const row = [...drag.list.children].find(item => drag.y <= item.getBoundingClientRect().bottom);
+  if (row) {
+   const {top, height} = row.getBoundingClientRect();
+   const position = drag.y < top + height / 2 ? 'before' : 'after';
+   target = {row, position};
+  }
+ }
+ if (drag.target?.row === target?.row && drag.target?.position === target?.position) return;
+ drag.target?.row.removeAttribute('data-drop-position');
+ drag.target = target;
+ if (target) target.row.dataset.dropPosition = target.position;
+}
+
+function scrollPhaseDrag() {
+ const drag = phaseDrag;
+ if (!drag?.active) return;
+ const {left, right} = drag.list.getBoundingClientRect();
+ if (drag.x >= left && drag.x <= right && drag.y >= 0 && drag.y <= window.innerHeight) {
+  const edge = 48;
+  const speed = drag.y < edge ? -16 : drag.y > window.innerHeight - edge ? 16 : 0;
+  if (speed) {
+   window.scrollBy(0, speed);
+   updatePhaseDrop(drag);
+  }
+ }
+ drag.frame = requestAnimationFrame(scrollPhaseDrag);
+}
+
+function savePhaseOrder(phases, id) {
+ if (phases === p.phases) return;
+ save({...p, phases});
+ const row = [...document.querySelectorAll('.phase-row')].find(item => item.dataset.phaseId === id);
+ row?.querySelector('.phase-handle').focus();
+}
+
+$('#main').addEventListener('pointerdown', event => {
+ const handle = event.target.closest('.phase-handle');
+ if (!handle || phaseDrag || !event.isPrimary || event.button !== 0) return;
+ const source = handle.closest('.phase-row');
+ phaseDrag = {handle, source, list: source.parentElement, pointerId: event.pointerId, x: event.clientX, y: event.clientY};
+ handle.setPointerCapture(event.pointerId);
+});
+
+$('#main').addEventListener('pointermove', event => {
+ const drag = phaseDrag;
+ if (!drag || drag.pointerId !== event.pointerId) return;
+ if (!drag.active) {
+  if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6) return;
+  drag.active = true;
+  drag.source.classList.add('phase-dragging');
+  drag.frame = requestAnimationFrame(scrollPhaseDrag);
+ }
+ drag.x = event.clientX;
+ drag.y = event.clientY;
+ updatePhaseDrop(drag);
+});
+
+$('#main').addEventListener('pointerup', event => {
+ const drag = phaseDrag;
+ if (!drag || drag.pointerId !== event.pointerId) return;
+ if (drag.active) {
+  drag.x = event.clientX;
+  drag.y = event.clientY;
+  updatePhaseDrop(drag);
+ }
+ const target = drag.target;
+ const id = drag.source.dataset.phaseId;
+ clearPhaseDrag();
+ if (!target) return;
+ const before = target.position === 'before' ? target.row : target.row.nextElementSibling;
+ savePhaseOrder(moveItemBefore(p.phases, id, before?.dataset.phaseId ?? null), id);
+});
+
+for (const type of ['pointercancel', 'lostpointercapture']) {
+ $('#main').addEventListener(type, event => {
+  if (phaseDrag?.pointerId === event.pointerId) clearPhaseDrag();
+ });
+}
+
+window.addEventListener('blur', clearPhaseDrag);
+document.addEventListener('keydown', event => {
+ if (phaseDrag && event.key === 'Escape') {
+  clearPhaseDrag();
+  return;
+ }
+ if (phaseDrag || !event.target.closest('.phase-handle')) return;
+ if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+ event.preventDefault();
+ const id = event.target.closest('.phase-row').dataset.phaseId;
+ savePhaseOrder(moveItem(p.phases, id, event.key === 'ArrowUp' ? -1 : 1), id);
+});
+
 function tasksPage(){const ts=p.tasks.filter(t=>!filter||t.phaseId===filter);return head('WORK BREAKDOWN','タスク・WBS','工程に紐づく作業を担当者・期日・進捗で管理します。',btn('＋ タスク','new-task',filter||selected||'','primary'))+`<section class="card"><div class="page-head"><div class="actions">${btn('一覧','task-view','table',taskView==='table'?'primary':'')}${btn('ボード','task-view','board',taskView==='board'?'primary':'')}</div><label>工程フィルター<select id="filter"><option value="">すべて</option>${p.phases.map(ph=>`<option value="${E(ph.id)}" ${filter===ph.id?'selected':''}>${E(ph.name)}</option>`).join('')}</select></label></div>${taskView==='table'?`<div class="table-wrap"><table><thead><tr><th>タスク名</th><th>工程</th><th>担当者</th><th>開始日</th><th>終了日</th><th>状態</th><th>操作</th></tr></thead><tbody>${ts.map(t=>`<tr><td>${E(t.name)}</td><td>${E(phaseName(t.phaseId))}</td><td>${E(t.owner||'未割当')}</td><td>${E(t.start||'—')}</td><td>${E(t.end||'—')}</td><td>${chip(t.status)}</td><td>${btn('編集','edit-task',t.id)} ${btn('削除','delete-task',t.id,'danger')}</td></tr>`).join('')}</tbody></table></div>${ts.length?'':empty('タスクがありません')}`:`<div class="kanban">${statuses.map(s=>`<div class="lane"><h3>${s} (${ts.filter(t=>t.status===s).length})</h3>${ts.filter(t=>t.status===s).map(t=>`<button class="task-card" data-action="edit-task" data-id="${E(t.id)}"><strong>${E(t.name)}</strong><div class="muted">${E(phaseName(t.phaseId))} · ${E(t.owner||'未割当')}</div><div class="muted">${E(t.end||'期日なし')}</div></button>`).join('')}</div>`).join('')}</div>`}</section>`}
 const day=s=>Date.parse(s)/86400000;
 function schedule(){const ts=p.tasks.filter(t=>t.start&&t.end),sorted=[...ts].sort((a,b)=>a.start.localeCompare(b.start));const min=ts.length?Math.min(...ts.map(t=>day(t.start))):day(dateOffset(0)),max=ts.length?Math.max(...ts.map(t=>day(t.end)))+1:min+7,span=Math.max(7,max-min);const fmt=n=>new Date(n*86400000).toISOString().slice(0,10);return head('TIMELINE','スケジュール','日付付きのタスクをガントチャートで表示。バーを押すと編集できます。',btn('タスクを編集','nav','tasks','primary'))+`<section class="card"><h2>ガントチャート</h2>${ts.length?`<div class="table-wrap"><div class="gantt"><div class="muted">タスク / 担当</div><div class="date-axis">${[0,.25,.5,.75,1].map(f=>`<span>${fmt(min+Math.floor((span-1)*f))}</span>`).join('')}</div>${sorted.map(t=>`<div class="gantt-label">${E(t.name)}<div class="muted">${E(t.owner||'未割当')}</div></div><div class="timeline"><button class="period ${t.status==='完了'?'done':t.status==='レビュー待ち'?'review':''}" style="left:${100*(day(t.start)-min)/span}%;width:${100*(day(t.end)-day(t.start)+1)/span}%" data-action="edit-task" data-id="${E(t.id)}" aria-label="${E(t.name+' '+t.start+'〜'+t.end)}" title="${E(t.start+'〜'+t.end)}"></button></div>`).join('')}</div></div>`:empty('開始日・終了日を両方設定したタスクがありません')}<h2 class="space">未スケジュール (${p.tasks.length-ts.length})</h2>${p.tasks.filter(t=>!t.start||!t.end).map(t=>`<div class="list-row">${E(t.name)}${btn('日程設定','edit-task',t.id)}</div>`).join('')||empty('全タスクに日程が設定されています')}</section>`}
@@ -95,12 +275,11 @@ const filename=s=>s.replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').slice(0,80)||'proj
 $('#editor').addEventListener('submit',e=>{e.preventDefault();try{dialogSave(new FormData(e.currentTarget));$('#dialog').close()}catch(err){$('#dialogError').textContent=err.message}});
 $('#importFile').addEventListener('change',async e=>{const file=e.target.files[0];if(!file)return;try{if(file.size>20*1024*1024)throw Error('20 MB以下のJSONを選んでください');const data=validate(JSON.parse(await file.text()));if(confirm('現在のプロジェクトを置き換えますか？')){save(data);go('dashboard')}}catch(err){alert('読み込み失敗：'+err.message)}finally{e.target.value=''}});
 document.addEventListener('change',e=>{if(e.target.id==='filter'){filter=e.target.value;render()}});
-document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(!b)return;const a=b.dataset.action,id=b.dataset.id;try{switch(a){case 'nav':go(id);break;case 'new-feature':case 'edit-feature':featureEdit(id);break;case 'delete-feature':if(p.testCases.some(t=>t.featureId===id))throw Error('関連テストケースを先に削除してください');assertUnreferenced('features',id);if(confirm('機能を削除しますか？'))save({...p,features:p.features.filter(f=>f.id!==id)});break;case 'new-case':case 'edit-case':caseEdit(id);break;case 'case-result':resultEdit(id);break;case 'delete-case':assertUnreferenced('testCases',id);if(confirm('テストケースと実施結果を削除しますか？'))save({...p,testCases:p.testCases.filter(t=>t.id!==id)});break;case 'edit-plan':planEdit();break;case 'generate-document':generateEdit(id);break;case 'phase-document':generateEdit(id,selected);break;case 'report-group':reportGroup=id;render();break;case 'data-group':dataGroup=id;recordKind=Object.keys(recordDefs).find(k=>recordDefs[k].group===id)||'';render();break;case 'record-kind':recordKind=id;render();break;case 'phase-data':openPhaseData(id);break;case 'project-info':projectInfoEdit();break;case 'new-record':recordEdit(id);break;case 'edit-record':recordEdit(recordKind,id);break;case 'delete-record':if(confirm('このデータを削除しますか？'))save(removeRecord(p,recordKind,id));break;case 'record-up':case 'record-down':save({...p,records:{...p.records,[recordKind]:moveItem(recordList(p,recordKind),id,a==='record-up'?-1:1)}});break;case 'download-document':download(filename(documentKinds[id])+'.md',generateDocument(p,id),'text/markdown');break;case 'phase': {
- const fromRoadmap = page === 'dashboard';
+document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(!b)return;const a=b.dataset.action,id=b.dataset.id;try{switch(a){case 'nav':go(id);break;case 'new-feature':case 'edit-feature':featureEdit(id);break;case 'delete-feature':if(p.testCases.some(t=>t.featureId===id))throw Error('関連テストケースを先に削除してください');assertUnreferenced('features',id);if(confirm('機能を削除しますか？'))save({...p,features:p.features.filter(f=>f.id!==id)});break;case 'new-case':case 'edit-case':caseEdit(id);break;case 'case-result':resultEdit(id);break;case 'delete-case':assertUnreferenced('testCases',id);if(confirm('テストケースと実施結果を削除しますか？'))save({...p,testCases:p.testCases.filter(t=>t.id!==id)});break;case 'edit-plan':planEdit();break;case 'generate-document':generateEdit(id);break;case 'phase-document':generateEdit(id,selected);break;case 'report-group':reportGroup=id;render();break;case 'data-group':dataGroup=id;recordKind=Object.keys(recordDefs).find(k=>recordDefs[k].group===id)||'';render();break;case 'record-kind':recordKind=id;render();break;case 'phase-data':openPhaseData(id);break;case 'project-info':projectInfoEdit();break;case 'new-record':recordEdit(id);break;case 'edit-record':recordEdit(recordKind,id);break;case 'delete-record':if(confirm('このデータを削除しますか？'))save(removeRecord(p,recordKind,id));break;case 'record-up':case 'record-down':save({...p,records:{...p.records,[recordKind]:moveItem(recordList(p,recordKind),id,a==='record-up'?-1:1)}});break;case 'download-document':download(filename(documentKinds[id])+'.md',generateDocument(p,id),'text/markdown');break;case 'phase':
  selected = id;
- go('process');
- if (fromRoadmap) $('#phase-detail-title')?.focus();
+ go('phaseDetail');
+ $('#phase-detail-title')?.focus();
  break;
-}
-case 'settings':go('settings');break;case 'up':case 'down':save({...p,phases:moveItem(p.phases,id,a==='up'?-1:1)});break;case 'edit-phase':phaseEdit(id);break;case 'delete-phase':if(confirm('工程と関連タスク・成果物を削除しますか？'))save(removePhase(p,id));break;case 'new-task':taskEdit('',id);break;case 'edit-task':taskEdit(id);break;case 'delete-task':if(confirm('タスクを削除しますか？'))save(removeTask(p,id));break;case 'new-artifact':artifactEdit('',id);break;case 'edit-artifact':artifactEdit(id);break;case 'delete-artifact':if(confirm('成果物を削除しますか？'))save(removeArtifact(p,id));break;case 'task-view':taskView=id;render();break;case 'close':$('#dialog').close();break;case 'export':download(filename(p.name)+'.json',JSON.stringify(p,null,2),'application/json');break;case 'export-md':{const x=p.artifacts.find(a=>a.id===id);if(x)download(filename(x.name)+'.md',x.body,'text/markdown');break}case 'import':$('#importFile').click();break;case 'rename':openDialog('プロジェクト名',inp('name','名称',p.name,'text',true),f=>save({...p,name:f.get('name')}));break;case 'new-project':openDialog('新規プロジェクト',inp('name','プロジェクト名','新規プロジェクト','text',true)+select('type','プロセステンプレート',[['v','V字モデル'],['linear','標準ウォーターフォール'],['blank','空のプロセス']],'v')+'<p class="notice">現在のデータは置き換わります。必要なら先にJSONを出力してください。</p>',f=>{if(!confirm('現在のデータを置き換えますか？'))throw Error('作成を中止しました');const next=template(f.get('type'));next.name=f.get('name');save(next);go('dashboard')});break}}catch(err){alert(err.message)}});
+case 'phase-list':showPhaseList();break;
+case 'settings':go('settings');break;case 'edit-phase':phaseEdit(id);break;case 'delete-phase':if(confirm('工程と関連タスク・成果物を削除しますか？'))save(removePhase(p,id));break;case 'new-task':taskEdit('',id);break;case 'edit-task':taskEdit(id);break;case 'delete-task':if(confirm('タスクを削除しますか？'))save(removeTask(p,id));break;case 'new-artifact':artifactEdit('',id);break;case 'edit-artifact':artifactEdit(id);break;case 'delete-artifact':if(confirm('成果物を削除しますか？'))save(removeArtifact(p,id));break;case 'task-view':taskView=id;render();break;case 'close':$('#dialog').close();break;case 'export':download(filename(p.name)+'.json',JSON.stringify(p,null,2),'application/json');break;case 'export-md':{const x=p.artifacts.find(a=>a.id===id);if(x)download(filename(x.name)+'.md',x.body,'text/markdown');break}case 'import':$('#importFile').click();break;case 'rename':openDialog('プロジェクト名',inp('name','名称',p.name,'text',true),f=>save({...p,name:f.get('name')}));break;case 'new-project':openDialog('新規プロジェクト',inp('name','プロジェクト名','新規プロジェクト','text',true)+select('type','プロセステンプレート',[['v','V字モデル'],['linear','標準ウォーターフォール'],['blank','空のプロセス']],'v')+'<p class="notice">現在のデータは置き換わります。必要なら先にJSONを出力してください。</p>',f=>{if(!confirm('現在のデータを置き換えますか？'))throw Error('作成を中止しました');const next=template(f.get('type'));next.name=f.get('name');save(next);go('dashboard')});break}}catch(err){alert(err.message)}});
 render();

@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {template,validate,moveItem,cycle,removePhase,removeTask,removeArtifact,phaseState,phaseFlow,progress,safeUrl,warnings,dateOffset} from '../src/core.mjs';
+import test from 'node:test';import assert from 'node:assert/strict';import {template,validate,moveItem,moveItemBefore,cycle,removePhase,removeTask,removeArtifact,phaseState,phaseFlow,progress,safeUrl,warnings,dateOffset} from '../src/core.mjs';
 test('全テンプレートが妥当でV字モデルは4組の検証関係を持つ',()=>{for(const type of ['v','linear','blank'])validate(template(type));const p=template('v');assert.equal(p.phases.flatMap(x=>x.verifies).length,4);assert.deepEqual(p.phases.find(x=>x.id==='p4').depends,['p1']);assert.deepEqual(p.phases.find(x=>x.id==='p5').depends,['p3']);});
 test('表示順変更は依存関係を破壊しない',()=>{const p=template();const after=moveItem(p.phases,'p1',1);assert.equal(after[2].id,'p1');assert.deepEqual(after[2].depends,['p0']);validate({...p,phases:after});});
 test('循環依存を拒否し検証関係は実行依存と独立',()=>{const p=template();p.phases[0].depends=['p1'];assert.throws(()=>validate(p),/循環/);assert.equal(cycle([{id:'a',depends:[]}]),false)});
@@ -14,3 +14,26 @@ test('JSONラウンドトリップと破損データの拒否',()=>{const p=temp
 test('現在工程・並行着手可能・次工程を区別',()=>{const p=template('v',true),f=phaseFlow(p);assert.deepEqual(f.current.map(r=>r.id),['p2']);assert.deepEqual(f.ready.map(r=>r.id),['p4']);assert.deepEqual(f.next.map(r=>r.id),['p3']);assert.equal(f.rows.find(r=>r.id==='p5').role,'waiting')});
 test('並べ替えと実行依存は独立',()=>{const p=template('v',true);p.phases.reverse();const f=phaseFlow(p);assert.equal(f.current[0].id,'p2');assert.equal(f.next[0].id,'p3')});
 test('未着手プロジェクト、完了後、複数進行中',()=>{const p=template('v');assert.deepEqual(phaseFlow(p).ready.map(r=>r.id),['p0']);assert.deepEqual(phaseFlow(p).next.map(r=>r.id),['p1']);for(const t of p.tasks)t.status='完了';for(const a of p.artifacts)a.status='承認済';assert.ok(phaseFlow(p).rows.every(r=>r.role==='done'));const q=template('v',true);q.tasks.find(t=>t.phaseId==='p4').status='進行中';assert.deepEqual(phaseFlow(q).current.map(r=>r.id),['p2','p4']);assert.deepEqual(phaseFlow(template('blank')).rows,[])});
+
+test('工程を離れた位置へ挿入しても中間の順序と依存・検証関係を保つ', () => {
+ const project = template('v', true);
+ const phases = project.phases;
+ const moved = moveItemBefore(phases, 'p1', 'p5');
+ assert.deepEqual(moved.slice(0, 6).map(phase => phase.id), ['p0', 'p2', 'p3', 'p4', 'p1', 'p5']);
+ assert.strictEqual(moved[4], phases[1]);
+ const first = moveItemBefore(moved, 'p6', 'p0');
+ assert.strictEqual(first[0], phases[6]);
+ const last = moveItemBefore(first, 'p6');
+ assert.strictEqual(last.at(-1), phases[6]);
+ assert.equal(phases[0].id, 'p0');
+ assert.deepEqual(phaseFlow(validate({...project, phases: last})).next.map(row => row.id), ['p3']);
+});
+
+test('同じ位置または無効な移動先へのドロップは工程一覧を変更しない', () => {
+ const {phases} = template('v');
+ assert.strictEqual(moveItemBefore(phases, 'p1', 'p1'), phases);
+ assert.strictEqual(moveItemBefore(phases, 'p1', 'p2'), phases);
+ assert.strictEqual(moveItemBefore(phases, phases.at(-1).id), phases);
+ assert.strictEqual(moveItemBefore(phases, 'p1', 'missing'), phases);
+ assert.strictEqual(moveItemBefore(phases, 'missing', 'p1'), phases);
+});
