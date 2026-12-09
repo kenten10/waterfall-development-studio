@@ -45,6 +45,18 @@ MITライセンスのオールインワン型ウォーターフォール開発�
 
 ## 起動
 
+### Docker Compose
+
+```sh
+docker compose up -d --build --wait
+```
+
+ブラウザで http://127.0.0.1:4173 を開きます。停止するには `docker compose down` を実行します。ポートが使用中の場合は `WORKBENCH_PORT=4180 docker compose up -d --build --wait` のように変更できます。
+
+プロジェクトデータはアクセス先のURLに紐づくブラウザのローカルストレージに保存されます。単体HTML版や別のポートで作業したデータは、元の画面からJSONを出力し、Docker版の「設定・連携」から読み込めます。
+
+### Node.js
+
 Node.js 20以上。追加依存パッケージなし。
 
 ```sh

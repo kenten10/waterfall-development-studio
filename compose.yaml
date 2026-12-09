@@ -1,0 +1,12 @@
+services:
+  app:
+    build: .
+    init: true
+    ports:
+      - "127.0.0.1:${WORKBENCH_PORT:-4173}:4173"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
