@@ -48,12 +48,25 @@ MITライセンスのオールインワン型ウォーターフォール開発�
 ### Docker Compose
 
 ```sh
+node scripts/setup-local.mjs
 docker compose up -d --build --wait
 ```
 
-ブラウザで http://127.0.0.1:4173 を開きます。停止するには `docker compose down` を実行します。ポートが使用中の場合は `WORKBENCH_PORT=4180 docker compose up -d --build --wait` のように変更できます。
+ブラウザで http://127.0.0.1:4173 を開きます。Composeはアプリ、PostgreSQL、Keycloakを起動します。AWSアカウントは不要です。アプリと認証画面はこのPCからアクセスできます。
 
-プロジェクトデータはアクセス先のURLに紐づくブラウザのローカルストレージに保存されます。単体HTML版や別のポートで作業したデータは、元の画面からJSONを出力し、Docker版の「設定・連携」から読み込めます。
+- ローカルのテストユーザーは `owner@example.test`、`editor@example.test`、`viewer@example.test`、`outsider@example.test` です。初回に設定したパスワードは `.env` の `WORKBENCH_DEV_PASSWORD` で確認できます。これらは動作確認用アカウントです。名前によらず、権限はプロジェクトとメンバーの関係で決まります。
+- プロジェクトを作成した利用者は、共有画面でメールアドレスと編集者・閲覧者の権限を指定できます。招待は対象アカウントの「届いた招待」に表示されます。招待の有効期限は7日で、承諾後は再利用できません。所有者は招待の取消しやアクセス権の解除ができます。
+- 同じブラウザでアカウントを切り替えるときは、アプリからログアウトし、Keycloakのログイン画面でユーザー名の横に表示される「Restart login」を選びます。別のブラウザプロファイルを使うと、複数人での利用を並行して確認できます。
+- 共有データはPostgreSQLに保存します。旧版から出力したJSONは「JSONから作成」で新しい非公開プロジェクトとして取り込めます。
+- 停止には `docker compose down` を使います。起動前にポートを変更する場合は `WORKBENCH_PORT` と `WORKBENCH_IDENTITY_PORT` を設定します。認証側の保存データには初回のリダイレクト設定が残るため、シード済み環境の変更時はKeycloakのクライアント設定も更新してください。
+
+ローカルのテスト環境では `npm run test:shared` で4アカウントのログイン、招待の受諾と取消し、権限分離、書き込み競合、ログアウトを確認できます。検証用プロジェクトが作成されます。
+
+### 外部公開先
+
+アプリはOCIコンテナ、PostgreSQL、OIDCに対応します。AWSアカウントを用意しない場合、RenderのDocker Web ServiceとPostgreSQLに、OIDC認証サービスを組み合わせる構成が候補です。VPSでも運用できます。その場合はHTTPS、認証基盤、バックアップ、OS更新を運用側で管理します。
+
+外部環境では `WORKBENCH_MODE=shared`、`WORKBENCH_ORIGIN`、`DATABASE_URL`、`OIDC_ISSUER`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET` を設定します。OIDCのコールバックは公開URLの `/auth/callback` です。アプリと認証のURLはHTTPSを使います。Composeの開発用Keycloakはローカル検証用です。
 
 ### Node.js
 
@@ -84,7 +97,7 @@ Docker版のHTTP配信はCSPでスクリプトを同一配信元に限定し、�
 
 ## 現在の制約
 
-外部サービス連携はURL参照のみ。OAuth/APIでの作成・同期、複数プロジェクト、共同編集、権限、正式な承認履歴、階層WBS、複数回のテスト実行履歴、クリティカルパス、自動日程調整は未実装です。完了条件はガイドであり、成果物の内容の妥当性を自動判定しません。標準テンプレートは特定規格への準拠を保証しません。
+外部ストレージ連携はURL参照のみです。共有版は保存時に更新の競合を検出します。リアルタイム共同編集、正式な承認履歴、階層WBS、複数回のテスト実行履歴、クリティカルパス、自動日程調整は未実装です。完了条件は工程ガイドです。
 
 ## コントリビュート
 

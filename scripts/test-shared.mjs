@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {template} from '../src/core.mjs';
+
+try { process.loadEnvFile(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+const base = new URL('http://127.0.0.1:' + (process.env.WORKBENCH_PORT || '4173'));
+const identity = new URL('http://127.0.0.1:' + (process.env.WORKBENCH_IDENTITY_PORT || '4189'));
+const password = process.env.WORKBENCH_DEV_PASSWORD;
+assert.ok(password, 'WORKBENCH_DEV_PASSWORD is required for the local integration test');
+
+function browser() {
+ const cookies = new Map();
+ return async (url, options = {}) => {
+  const destination = new URL(url, base);
+  assert.ok([base.origin, identity.origin].includes(destination.origin));
+  const jar = cookies.get(destination.origin) ?? new Map();
+  cookies.set(destination.origin, jar);
+  const headers = new Headers(options.headers);
+  headers.set('Cookie', [...jar].map(pair => pair.join('=')).join('; '));
+  const response = await fetch(destination, {...options, headers, redirect: 'manual'});
+  for (const cookie of response.headers.getSetCookie()) {
+   const [pair] = cookie.split(';');
+   const separator = pair.indexOf('=');
+   jar.set(pair.slice(0, separator), pair.slice(separator + 1));
+  }
+  return response;
+ };
+}
+
+async function login(name) {
+ const session = browser();
+ const start = await session('/auth/login');
+ assert.equal(start.status, 303);
+ assert.match(start.headers.get('set-cookie'), /HttpOnly; SameSite=Lax/);
+ const loginUrl = new URL(start.headers.get('location'));
+ assert.equal(loginUrl.origin, identity.origin);
+ assert.equal(loginUrl.searchParams.get('code_challenge_method'), 'S256');
+ const form = await session(loginUrl);
+ assert.equal(form.status, 200);
+ const html = await form.text();
+ const action = html.match(/id="kc-form-login"[^>]*action="([^"]+)"/)?.[1]?.replaceAll('&amp;', '&');
+ assert.ok(action, 'Keycloak login form action');
+ assert.equal(new URL(action).origin, identity.origin);
+ const signedIn = await session(action, {method: 'POST', body: new URLSearchParams({username: name, password})});
+ assert.equal(signedIn.status, 302, 'Identity provider accepted credentials');
+ assert.equal(new URL(signedIn.headers.get('location')).origin, base.origin);
+ const callback = await session(signedIn.headers.get('location'));
+ assert.equal(callback.status, 303, 'OIDC callback created an application session');
+ assert.match(callback.headers.getSetCookie()[0], /HttpOnly; SameSite=Lax/);
+ return session;
+}
+
+async function call(session, path, status, method = 'GET', body, origin = base.origin) {
+ const headers = {Origin: origin};
+ if (body) headers['Content-Type'] = 'application/json';
+ const response = await session(path, {method, headers, body: body && JSON.stringify(body)});
+ assert.equal(response.status, status, method + ' ' + path);
+ const data = await response.json();
+ if (status < 300) assert.match(response.headers.get('cache-control'), /no-store/);
+ return data;
+}
+
+test('Composeの4ユーザーでOIDC、招待、プロジェクト隔離、書き込み競合と失効を検証', async () => {
+ const anonymous = browser();
+ await call(anonymous, '/api/workspace', 401);
+ await call(anonymous, '/api/projects', 401, 'POST', {data: template('blank')});
+ const [owner, editor, viewer, outsider] = await Promise.all(['owner', 'editor', 'viewer', 'outsider'].map(login));
+ const name = '共有テスト ' + crypto.randomUUID();
+ const {id} = await call(owner, '/api/projects', 201, 'POST', {data: {...template('v'), name}});
+ const project = '/api/projects/' + id;
+ const other = await call(outsider, '/api/projects', 201, 'POST', {data: {...template('blank'), name: '別プロジェクト'}});
+ const saved = await call(owner, project, 200);
+ assert.equal(saved.role, 'owner');
+ assert.equal(saved.data.name, name);
+ assert.equal(saved.revision, 1);
+ assert.ok(!(await call(owner, '/api/workspace', 200)).projects.some(item => item.id === other.id));
+ await call(owner, '/api/projects/' + other.id, 404);
+ assert.ok(!(await call(outsider, '/api/workspace', 200)).projects.some(item => item.id === id));
+ await call(outsider, project, 404);
+ await call(outsider, project, 404, 'PUT', {data: saved.data, revision: 1});
+ await call(owner, project, 403, 'PUT', {data: saved.data, revision: 1}, 'https://example.test');
+ const invite = async (who, role) => call(owner, project + '/invitations', 201, 'POST', {email: who + '@example.test', role});
+ const editorInvite = await invite('editor', 'editor');
+ const viewerInvite = await invite('viewer', 'viewer');
+ const cancelled = await invite('outsider', 'viewer');
+ await call(owner, project + '/invitations/' + cancelled.id, 200, 'DELETE');
+ await call(outsider, '/api/invitations/' + cancelled.id + '/accept', 404, 'POST');
+ assert.ok(!(await call(outsider, '/api/workspace', 200)).invitations.some(item => item.id === editorInvite.id));
+ assert.ok((await call(editor, '/api/workspace', 200)).invitations.some(item => item.id === editorInvite.id));
+ await call(outsider, '/api/invitations/' + editorInvite.id + '/accept', 404, 'POST');
+ await call(editor, '/api/invitations/' + editorInvite.id + '/accept', 200, 'POST');
+ await call(editor, '/api/invitations/' + editorInvite.id + '/accept', 404, 'POST');
+ await call(viewer, '/api/invitations/' + viewerInvite.id + '/accept', 200, 'POST');
+ assert.equal((await call(editor, project, 200)).role, 'editor');
+ assert.equal((await call(viewer, project, 200)).role, 'viewer');
+ const changes = {...saved.data, name: '編集者が変更した名前'};
+ await call(viewer, project, 403, 'PUT', {data: changes, revision: 1});
+ await call(editor, project + '/sharing', 403);
+ await call(editor, project + '/invitations', 403, 'POST', {email: 'outsider@example.test', role: 'viewer'});
+ const edited = await call(editor, project, 200, 'PUT', {data: changes, revision: 1});
+ assert.equal(edited.revision, 2);
+ assert.equal((await call(viewer, project, 200)).data.name, changes.name);
+ await call(owner, project, 409, 'PUT', {data: saved.data, revision: 1});
+ const {members} = await call(owner, project + '/sharing', 200);
+ const member = members.find(row => row.email === 'editor@example.test');
+ await call(owner, project + '/members/' + member.id, 200, 'DELETE');
+ await call(editor, project, 404);
+ await call(editor, project, 404, 'PUT', {data: changes, revision: 2});
+ await call(viewer, '/auth/logout', 200, 'POST');
+ await call(viewer, project, 401);
+});

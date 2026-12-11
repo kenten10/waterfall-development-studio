@@ -1,0 +1,86 @@
+{
+  "realm": "workbench",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "bruteForceProtected": true,
+  "clients": [
+    {
+      "clientId": "workbench",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "redirectUris": [
+        "${WORKBENCH_REDIRECT_URI}"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "owner",
+      "email": "owner@example.test",
+      "firstName": "owner",
+      "lastName": "Local",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${WORKBENCH_DEV_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "editor",
+      "email": "editor@example.test",
+      "firstName": "editor",
+      "lastName": "Local",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${WORKBENCH_DEV_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "viewer",
+      "email": "viewer@example.test",
+      "firstName": "viewer",
+      "lastName": "Local",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${WORKBENCH_DEV_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "outsider",
+      "email": "outsider@example.test",
+      "firstName": "outsider",
+      "lastName": "Local",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${WORKBENCH_DEV_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}

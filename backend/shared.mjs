@@ -1,0 +1,201 @@
+import {readFile} from 'node:fs/promises';
+import {Pool} from 'pg';
+import {validate} from '../src/core.mjs';
+import {makeAuth} from './oidc.mjs';
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const roles = ['editor', 'viewer'];
+const maxBody = 22 * 1024 * 1024;
+class RequestError extends Error {
+ constructor(status, message) { super(message); this.status = status; }
+}
+function reject(status, message) { throw new RequestError(status, message); }
+function send(res, status, data) {
+ res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8'});
+ res.end(JSON.stringify(data));
+}
+async function readJson(req) {
+ if (req.headers['content-type']?.split(';')[0] !== 'application/json') reject(415, 'JSONを指定してください。');
+ const chunks = [];
+ let size = 0;
+ if (Number(req.headers['content-length']) > maxBody) reject(413, 'データが大きすぎます。');
+ for await (const chunk of req.iterator({destroyOnReturn: false})) {
+  size += chunk.length;
+  if (size > maxBody) reject(413, 'データが大きすぎます。');
+  chunks.push(chunk);
+ }
+ try {
+  const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (body && typeof body === 'object' && !Array.isArray(body)) return body;
+ } catch {
+  // Invalid input is reported without reflecting parser details.
+ }
+ reject(400, 'JSONの形式が不正です。');
+}
+function projectData(value) {
+ try {
+  const {version, name, phases, tasks, artifacts, features, testCases, projectInfo, records, testPlan} = validate(value);
+  return {version, name, phases, tasks, artifacts, features, testCases, projectInfo, records, testPlan, updatedAt: new Date().toISOString()};
+ } catch {
+  reject(400, 'プロジェクトデータの形式を確認してください。');
+ }
+}
+
+export async function createSharedApp(env) {
+ const origin = new URL(env.WORKBENCH_ORIGIN);
+ if (origin.href !== origin.origin + '/') throw Error('WORKBENCH_ORIGIN must be an origin');
+ const pool = new Pool({connectionString: env.DATABASE_URL, max: 10, connectionTimeoutMillis: 5000, statement_timeout: 5000});
+ pool.on('error', error => console.error('Database connection error', error.code ?? error.name));
+ async function transaction(action) {
+  const db = await pool.connect();
+  try {
+   await db.query('BEGIN');
+   const result = await action(db);
+   await db.query('COMMIT');
+   return result;
+  } catch (error) {
+   await db.query('ROLLBACK');
+   throw error;
+  } finally {
+   db.release();
+  }
+ }
+ const auth = makeAuth(pool, origin, new URL(env.OIDC_ISSUER), env);
+ await transaction(async db => {
+  await db.query('SELECT pg_advisory_xact_lock(1475551334)');
+  await db.query(await readFile(new URL('./schema.sql', import.meta.url), 'utf8'));
+ });
+
+ async function authorizedWrite(project, account, allowed, action) {
+  return transaction(async db => {
+   const {rowCount} = await db.query(
+    'SELECT p.id FROM projects p JOIN project_members m ON m.project_id=p.id WHERE p.id=$1 AND m.account_id=$2 FOR UPDATE OF p',
+    [project, account]);
+   if (!rowCount) reject(404, 'プロジェクトが見つかりません。');
+   const {rows: [member]} = await db.query(
+    'SELECT role FROM project_members WHERE project_id=$1 AND account_id=$2', [project, account]);
+   if (!member) reject(404, 'プロジェクトが見つかりません。');
+   if (!allowed.includes(member.role)) reject(403, 'この操作の権限がありません。');
+   return action(db);
+  });
+ }
+
+ async function acceptInvitation(invitation, account) {
+  return transaction(async db => {
+   const {rows: [target]} = await db.query(
+    'SELECT project_id FROM invitations WHERE id=$1 AND email=$2 AND expires>now()', [invitation, account.email]);
+   if (!target) reject(404, '有効な招待が見つかりません。');
+   await db.query('SELECT id FROM projects WHERE id=$1 FOR UPDATE', [target.project_id]);
+   const {rows: [accepted]} = await db.query(
+    'DELETE FROM invitations WHERE id=$1 AND email=$2 AND expires>now() RETURNING project_id,role',
+    [invitation, account.email]);
+   if (!accepted) reject(404, '有効な招待が見つかりません。');
+   await db.query(
+    'INSERT INTO project_members(project_id,account_id,role) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',
+    [accepted.project_id, account.id, accepted.role]);
+   return {id: accepted.project_id};
+  });
+ }
+
+ return async function handleShared(req, res, url) {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+   if (req.method !== 'GET' && req.headers.origin !== origin.origin) reject(403, 'リクエスト元が不正です。');
+   if (req.method === 'GET' && url.pathname === '/auth/login') return await auth.begin(res);
+   if (req.method === 'GET' && url.pathname === '/auth/callback') {
+    if (!await auth.complete(req, res, url)) reject(400, 'ログインを確認できませんでした。最初からお試しください。');
+    return;
+   }
+   if (req.method === 'POST' && url.pathname === '/auth/logout') {
+    await auth.logout(req, res);
+    return send(res, 200, {});
+   }
+
+   const account = await auth.account(req);
+   if (!account) reject(401, 'ログインしてください。');
+   if (req.method === 'GET' && url.pathname === '/api/workspace') {
+    const [projects, invitations] = await Promise.all([
+     pool.query("SELECT p.id,p.data->>'name' AS name,m.role FROM projects p JOIN project_members m ON m.project_id=p.id WHERE m.account_id=$1 ORDER BY name,p.id", [account.id]),
+     pool.query("SELECT i.id,p.data->>'name' AS name,i.role FROM invitations i JOIN projects p ON p.id=i.project_id WHERE i.email=$1 AND i.expires>now() ORDER BY i.expires", [account.email]),
+    ]);
+    return send(res, 200, {email: account.email, projects: projects.rows, invitations: invitations.rows});
+   }
+   if (url.pathname === '/api/projects' && req.method === 'POST') {
+    const {data} = await readJson(req);
+    const validated = projectData(data);
+    const project = await transaction(async db => {
+     const {rows: [created]} = await db.query('INSERT INTO projects(data) VALUES ($1) RETURNING id', [validated]);
+     await db.query("INSERT INTO project_members(project_id,account_id,role) VALUES ($1,$2,'owner')", [created.id, account.id]);
+     return created;
+    });
+    return send(res, 201, project);
+   }
+
+   const [,api,resource,id,section,target,extra] = url.pathname.split('/');
+   if (api !== 'api' || !uuid.test(id ?? '') || extra !== undefined) reject(404, 'ページが見つかりません。');
+   if (resource === 'invitations' && section === 'accept' && target === undefined && req.method === 'POST') {
+    return send(res, 200, await acceptInvitation(id, account));
+   }
+   if (resource !== 'projects') reject(404, 'ページが見つかりません。');
+   if (section === undefined && req.method === 'GET') {
+    const {rows: [project]} = await pool.query(
+     'SELECT p.id,p.data,p.revision,m.role FROM projects p JOIN project_members m ON m.project_id=p.id WHERE p.id=$1 AND m.account_id=$2',
+     [id, account.id]);
+    if (!project) reject(404, 'プロジェクトが見つかりません。');
+    return send(res, 200, project);
+   }
+   if (section === undefined && req.method === 'PUT') {
+    const {data, revision} = await readJson(req);
+    if (!Number.isSafeInteger(revision) || revision < 1 || revision > 2147483646) reject(400, '更新番号が不正です。');
+    const validated = projectData(data);
+    const result = await authorizedWrite(id, account.id, ['owner', 'editor'], async db => {
+     const {rows: [updated]} = await db.query(
+      'UPDATE projects SET data=$1, revision=revision+1 WHERE id=$2 AND revision=$3 RETURNING data,revision',
+      [validated, id, revision]);
+     if (!updated) reject(409, '他のユーザーが更新しました。プロジェクトを開き直してから再編集してください。');
+     return updated;
+    });
+    return send(res, 200, result);
+   }
+   if (section === 'sharing' && target === undefined && req.method === 'GET') {
+    const result = await authorizedWrite(id, account.id, ['owner'], async db => {
+     const members = await db.query('SELECT a.id,a.email,m.role FROM project_members m JOIN accounts a ON a.id=m.account_id WHERE m.project_id=$1 ORDER BY a.email', [id]);
+     const invitations = await db.query('SELECT id,email,role,expires FROM invitations WHERE project_id=$1 AND expires>now() ORDER BY email', [id]);
+     return {members: members.rows, invitations: invitations.rows};
+    });
+    return send(res, 200, result);
+   }
+   if (section === 'invitations' && target === undefined && req.method === 'POST') {
+    const {email, role} = await readJson(req);
+    const address = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (address.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) || !roles.includes(role)) reject(400, '招待先と権限を確認してください。');
+    const invitation = await authorizedWrite(id, account.id, ['owner'], async db => {
+     const {rowCount} = await db.query(
+      'SELECT 1 FROM project_members m JOIN accounts a ON a.id=m.account_id WHERE m.project_id=$1 AND a.email=$2', [id, address]);
+     if (rowCount) reject(409, 'すでに共有されています。');
+     const {rows: [result]} = await db.query(
+      "INSERT INTO invitations(project_id,email,role) VALUES ($1,$2,$3) ON CONFLICT (project_id,email) DO UPDATE SET id=gen_random_uuid(),role=excluded.role,expires=now()+interval '7 days' RETURNING id",
+      [id, address, role]);
+     return result;
+    });
+    return send(res, 201, invitation);
+   }
+   if (['members', 'invitations'].includes(section) && uuid.test(target ?? '') && req.method === 'DELETE') {
+    await authorizedWrite(id, account.id, ['owner'], async db => {
+     const query = section === 'members'
+      ? "DELETE FROM project_members WHERE project_id=$1 AND account_id=$2 AND role<>'owner'"
+      : 'DELETE FROM invitations WHERE project_id=$1 AND id=$2';
+     if (!(await db.query(query, [id, target])).rowCount) reject(404, '対象が見つかりません。');
+    });
+    return send(res, 200, {});
+   }
+   reject(404, 'ページが見つかりません。');
+  } catch (error) {
+   if (!(error instanceof RequestError)) console.error('Shared request failed', error.code ?? error.name);
+   if (!res.headersSent && !res.destroyed) {
+    if (error.status === 413) res.setHeader('Connection', 'close');
+    send(res, error.status ?? 500, {error: error.status ? error.message : '処理に失敗しました。'});
+   }
+  }
+ };
+}

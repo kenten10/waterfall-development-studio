@@ -8,11 +8,57 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 64
+    environment:
+      WORKBENCH_MODE: shared
+      WORKBENCH_ORIGIN: http://127.0.0.1:${WORKBENCH_PORT:-4173}
+      WORKBENCH_LOCAL_OIDC: "1"
+      OIDC_ISSUER: http://127.0.0.1:${WORKBENCH_IDENTITY_PORT:-4189}/realms/workbench
+      OIDC_LOCAL_BACKCHANNEL: http://identity:8080
+      OIDC_CLIENT_ID: workbench
+      DATABASE_URL: postgresql://workbench:${WORKBENCH_DB_PASSWORD:?Set WORKBENCH_DB_PASSWORD in .env}@database:5432/workbench
     ports:
       - "127.0.0.1:${WORKBENCH_PORT:-4173}:4173"
+    depends_on:
+      database:
+        condition: service_healthy
+      identity:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
-      interval: 10s
+      interval: 5s
       timeout: 3s
-      retries: 3
-      start_period: 5s
+      retries: 4
+  database:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: workbench
+      POSTGRES_USER: workbench
+      POSTGRES_PASSWORD: ${WORKBENCH_DB_PASSWORD:?Set WORKBENCH_DB_PASSWORD in .env}
+    volumes:
+      - projects:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U workbench -d workbench"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  identity:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_HOSTNAME: http://127.0.0.1:${WORKBENCH_IDENTITY_PORT:-4189}
+      KC_HEALTH_ENABLED: "true"
+      WORKBENCH_REDIRECT_URI: http://127.0.0.1:${WORKBENCH_PORT:-4173}/auth/callback
+      WORKBENCH_DEV_PASSWORD: ${WORKBENCH_DEV_PASSWORD:?Set WORKBENCH_DEV_PASSWORD in .env}
+    volumes:
+      - identity:/opt/keycloak/data
+      - ./infra/workbench-realm.json:/opt/keycloak/data/import/workbench-realm.json:ro
+    ports:
+      - "127.0.0.1:${WORKBENCH_IDENTITY_PORT:-4189}:8080"
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/9000; printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3; read -r line <&3; [[ \"$$line\" == *' 200 '* ]]"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+volumes:
+  projects:
+  identity:

@@ -4,3 +4,7 @@
 !server.mjs
 !src/
 !src/**
+!package.json
+!package-lock.json
+!backend/
+!backend/**

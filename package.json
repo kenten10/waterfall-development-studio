@@ -1,1 +1,1 @@
-{"name":"waterfall-workbench","version":"0.1.4","private":true,"type":"module","license":"MIT","scripts":{"test":"node --test","start":"node server.mjs","build":"node build.mjs"},"engines":{"node":">=20"}}
+{"name":"waterfall-workbench","version":"0.1.4","private":true,"type":"module","license":"MIT","scripts":{"test":"node --test tests/*.test.mjs","start":"node server.mjs","build":"node build.mjs","test:shared":"node --test scripts/test-shared.mjs"},"engines":{"node":">=20"},"dependencies":{"openid-client":"6.9.1","pg":"8.23.1"}}

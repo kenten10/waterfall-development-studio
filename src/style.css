@@ -237,3 +237,7 @@
     padding-inline: 8px;
   }
 }
+
+.header-actions [hidden] {
+  display: none;
+}

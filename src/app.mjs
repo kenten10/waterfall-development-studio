@@ -1,8 +1,10 @@
 import {uid,statuses,artifactStatuses,template,moveItem,moveItemBefore,validate,removePhase,removeTask,removeArtifact,phaseState,phaseFlow,warnings,safeUrl,dateOffset,testLevels,testStatuses,documentKinds,testSummary,generateDocument,documentGroups,reportDefs,projectFields,recordDefs,recordList,recordLabel,cardinalities,referenceUsers,removeRecord,documentsForPhase} from './core.mjs';
 const $=s=>document.querySelector(s), key='waterfall-workbench-v1';
+const sharedMode = $('meta[name="workbench-mode"]')?.content === 'shared';
+let workspace, activeProject, sharing, workspaceError, busy = false, submitting = false;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const E=esc;const menus=[['dashboard','▦','ホーム'],['process','◇','開発プロセス'],['tasks','☷','タスク・WBS'],['schedule','▤','スケジュール'],['artifacts','▧','成果物'],['data','▤','設計・管理データ'],['documents','▤','文書生成・テスト'],['quality','✓','品質・検証'],['settings','⚙','設定・連携']];
-let p,loadError='';try{const data=localStorage.getItem(key);p=data?validate(JSON.parse(data)):template('v',true)}catch(e){p=template('v',true);loadError='保存データを読み込めませんでした。JSONバックアップから復元してください。'}
+let p,loadError='';try{const data=sharedMode?null:localStorage.getItem(key);p=data?validate(JSON.parse(data)):template(sharedMode?'blank':'v',!sharedMode)}catch(e){p=template('v',true);loadError='保存データを読み込めませんでした。JSONバックアップから復元してください。'}
 let page='dashboard',selected=p.phases[0]?.id,taskView='table',filter='',dialogSave=null,reportGroup='requirements',dataGroup='basic',recordKind='screens';
 const providers={'local':'アプリ内','google-drive':'Google Drive / Docs / Sheets','onedrive':'OneDrive / Microsoft 365','dropbox':'Dropbox','github':'GitHub','notion':'Notion','other':'その他の外部サービス'};
 const phaseName=id=>p.phases.find(x=>x.id===id)?.name??'—';const taskName=id=>p.tasks.find(x=>x.id===id)?.name??'—';const artifactName=id=>p.artifacts.find(x=>x.id===id)?.name??'—';
@@ -25,8 +27,112 @@ function save(next, allowRecovery = false) {
  render();
 }
 function go(next){page=next;filter='';render()}
+const mayEdit = () => !sharedMode || ['owner', 'editor'].includes(activeProject?.role);
+const roleName = role => ({owner: '所有者', editor: '編集者', viewer: '閲覧者'})[role];
+
+async function api(path, method = 'GET', body) {
+ const res = await fetch(path, {method, cache: 'no-store',
+  headers: body ? {'Content-Type': 'application/json'} : undefined,
+  body: body ? JSON.stringify(body) : undefined});
+ const result = await res.json();
+ if (!res.ok) {
+  if (res.status === 401) {
+   workspace = null;
+   activeProject = null;
+   sharing = null;
+   p = template('blank');
+   if ($('#dialog').open) $('#dialog').close();
+   render();
+  }
+  throw Object.assign(Error(result.error || 'サーバーへの接続に失敗しました。'), {status: res.status});
+ }
+ return result;
+}
+
+async function persist(next, allowRecovery = false) {
+ if (!sharedMode) return save(next, allowRecovery);
+ if (!mayEdit()) throw Error('このプロジェクトは閲覧専用です。');
+ if (busy) throw Error('保存中です。完了してから操作してください。');
+ busy = true;
+ $('#saveState').textContent = '保存中';
+ try {
+  const result = await api('/api/projects/' + activeProject.id, 'PUT', {data: next, revision: activeProject.revision});
+  activeProject.revision = result.revision;
+  p = result.data;
+  $('#saveState').textContent = '共有プロジェクトに保存済み';
+  render();
+ } catch (error) {
+  $('#saveState').textContent = '保存失敗';
+  throw error;
+ } finally {
+  busy = false;
+ }
+}
+
+async function showWorkspace() {
+ try {
+  workspace = await api('/api/workspace');
+  workspaceError = '';
+ } catch (error) {
+  if (error.status !== 401) workspaceError = error.message;
+ }
+ activeProject = null;
+ sharing = null;
+ p = template('blank');
+ go('workspace');
+}
+
+async function openSharedProject(id) {
+ const project = await api('/api/projects/' + id);
+ activeProject = project;
+ p = project.data;
+ selected = undefined;
+ sharing = null;
+ $('#saveState').textContent = roleName(project.role);
+ go('dashboard');
+}
+
+async function createSharedProject(data) {
+ const {id} = await api('/api/projects', 'POST', {data});
+ await openSharedProject(id);
+}
+
+async function showSharing() {
+ sharing = await api('/api/projects/' + activeProject.id + '/sharing');
+ go('sharing');
+}
+
+function workspacePage() {
+ if (workspaceError) return '<section class="card"><h1>プロジェクト</h1><p class="notice">' + E(workspaceError) + '</p>' + btn('再試行', 'workspace') + '</section>';
+ if (!workspace) return '<section class="card"><h1>Waterfall Workbench</h1><p>ログインしてプロジェクトを開きます。</p><a class="btn primary" href="/auth/login">ログイン</a></section>';
+ const projects = workspace.projects.map(item => '<div class="list-row"><div><strong>' + E(item.name) + '</strong> ' + chip(roleName(item.role)) + '</div>' + btn('開く', 'shared-open', item.id) + '</div>').join('');
+ const invitations = workspace.invitations.map(item => '<div class="list-row"><div>' + E(item.name) + ' ' + chip(roleName(item.role)) + '</div>' + btn('招待を承認', 'shared-accept', item.id) + '</div>').join('');
+ return head('', 'プロジェクト', workspace.email, btn('新規プロジェクト', 'new-project', '', 'primary') + btn('JSONから作成', 'import') + btn('ログアウト', 'shared-logout'))
+  + '<section class="card"><h2>プロジェクト一覧</h2>' + (projects || empty('プロジェクトがありません。')) + '</section>'
+  + '<section class="card space"><h2>届いた招待</h2>' + (invitations || empty('現在、有効な招待はありません。')) + '</section>';
+}
+
+function sharingPage() {
+ const members = sharing.members.map(member => '<div class="list-row"><div>' + E(member.email) + ' ' + chip(roleName(member.role)) + '</div>'
+  + (member.role === 'owner' ? '' : btn('共有を解除', 'shared-remove', member.id, 'danger')) + '</div>').join('');
+ const invitations = sharing.invitations.map(invitation => '<div class="list-row"><div>' + E(invitation.email) + ' ' + chip(roleName(invitation.role)) + '</div>'
+  + btn('招待を取り消す', 'shared-revoke', invitation.id) + '</div>').join('');
+ return head('', 'プロジェクト共有', p.name, btn('招待する', 'shared-invite', '', 'primary'))
+  + '<section class="card"><h2>メンバー</h2>' + members + '</section>'
+  + '<section class="card space"><h2>承認待ちの招待</h2>' + (invitations || empty('現在、有効な招待はありません。')) + '</section>';
+}
+
 function render() {
  clearPhaseDrag();
+ const inWorkspace = sharedMode && (!activeProject || page === 'workspace');
+ $('.header-actions [data-action="export"]').hidden = inWorkspace;
+ $('#saveState').hidden = inWorkspace;
+ if (inWorkspace) {
+  $('#projectName').textContent = 'プロジェクト一覧';
+  $('#nav').innerHTML = '';
+  $('#main').innerHTML = workspacePage();
+  return;
+ }
  if (!p.phases.some(ph => ph.id === selected)) {
   selected = p.phases[0]?.id;
   if (page === 'phaseDetail') page = 'process';
@@ -34,8 +140,15 @@ function render() {
  const activePage = page === 'phaseDetail' ? 'process' : page;
  $('#projectName').textContent = p.name;
  $('#nav').innerHTML = menus.map(([id, ic, name]) => `<button data-action="nav" data-id="${id}" class="${activePage === id ? 'active' : ''}" ${activePage === id ? 'aria-current="page"' : ''}><span class="nav-icon" aria-hidden="true">${ic}</span>${name}</button>`).join('');
- const pages = {dashboard, process: processPage, phaseDetail: phaseDetailPage, tasks: tasksPage, schedule, artifacts: artifactsPage, documents: documentsPage, data: dataPage, quality, settings};
+ if (sharedMode) {
+  $('#nav').insertAdjacentHTML('beforeend', btn('プロジェクト一覧', 'workspace'));
+  if (activeProject.role === 'owner') $('#nav').insertAdjacentHTML('beforeend', btn('共有', 'shared-sharing'));
+ }
+ const pages = {dashboard, process: processPage, phaseDetail: phaseDetailPage, tasks: tasksPage, schedule, artifacts: artifactsPage, documents: documentsPage, data: dataPage, quality, settings, sharing: sharingPage};
  $('#main').innerHTML = pages[page]();
+ if (!mayEdit()) for (const button of $('#main').querySelectorAll('button[data-action]')) {
+  if (/^(edit-|new-|delete-|record-(up|down)$|phase-document$|generate-document$|case-result$|project-info$|rename$)/.test(button.dataset.action) && button.dataset.action !== 'new-project') button.disabled = true;
+ }
 }
 const roleLabel = {
  done: '完了',
@@ -76,7 +189,7 @@ function dashboard() {
   </section>`;
 }
 function processPage() {
- const canReorder = p.phases.length > 1;
+ const canReorder = mayEdit() && p.phases.length > 1;
  return head('PROCESS DESIGN', '開発プロセス', '工程の目的や手順を確認し、プロジェクトに合わせて工程を編集します。', btn('＋ 工程', 'edit-phase', '', 'primary')) + `
   <section class="card" aria-labelledby="phase-list-title">
    <h2 id="phase-list-title">工程一覧</h2>
@@ -181,10 +294,10 @@ function scrollPhaseDrag() {
  drag.frame = requestAnimationFrame(scrollPhaseDrag);
 }
 
-function savePhaseOrder(phases, id) {
+async function savePhaseOrder(phases, id) {
  if (phases === p.phases) return;
  try {
-  save({...p, phases});
+  await persist({...p, phases});
  } catch (error) {
   alert(error.message);
   return;
@@ -255,15 +368,15 @@ const day=s=>Date.parse(s)/86400000;
 function schedule(){const ts=p.tasks.filter(t=>t.start&&t.end),sorted=[...ts].sort((a,b)=>a.start.localeCompare(b.start));const min=ts.length?Math.min(...ts.map(t=>day(t.start))):day(dateOffset(0)),max=ts.length?Math.max(...ts.map(t=>day(t.end)))+1:min+7,span=Math.max(7,max-min);const fmt=n=>new Date(n*86400000).toISOString().slice(0,10);return head('TIMELINE','スケジュール','日付付きのタスクをガントチャートで表示。バーを押すと編集できます。',btn('タスクを編集','nav','tasks','primary'))+`<section class="card"><h2>ガントチャート</h2>${ts.length?`<div class="table-wrap"><div class="gantt"><div class="muted">タスク / 担当</div><div class="date-axis">${[0,.25,.5,.75,1].map(f=>`<span>${fmt(min+Math.floor((span-1)*f))}</span>`).join('')}</div>${sorted.map(t=>`<div class="gantt-label">${E(t.name)}<div class="muted">${E(t.owner||'未割当')}</div></div><div class="timeline"><button class="period ${t.status==='完了'?'done':t.status==='レビュー待ち'?'review':''}" style="left:${100*(day(t.start)-min)/span}%;width:${100*(day(t.end)-day(t.start)+1)/span}%" data-action="edit-task" data-id="${E(t.id)}" aria-label="${E(t.name+' '+t.start+'〜'+t.end)}" title="${E(t.start+'〜'+t.end)}"></button></div>`).join('')}</div></div>`:empty('開始日・終了日を両方設定したタスクがありません')}<h2 class="space">未スケジュール (${p.tasks.length-ts.length})</h2>${p.tasks.filter(t=>!t.start||!t.end).map(t=>`<div class="list-row">${E(t.name)}${btn('日程設定','edit-task',t.id)}</div>`).join('')||empty('全タスクに日程が設定されています')}</section>`}
 function artifactsPage(){return head('DELIVERABLES','成果物','Markdownによる作成、外部ストレージへの参照リンク、承認状態を管理します。',btn('自動生成','nav','documents')+btn('＋ 成果物','new-artifact',selected||'','primary'))+`<div class="stack">${p.artifacts.map(a=>`<section class="card"><div class="page-head"><div><div class="eyebrow">${E(phaseName(a.phaseId))}</div><h2>${E(a.name)} ${chip(a.status)}</h2><p class="muted">${E(providers[a.provider])} · ${E(taskName(a.taskId))}</p></div><div class="actions">${btn('編集','edit-artifact',a.id)}${btn('MD出力','export-md',a.id)}${btn('削除','delete-artifact',a.id,'danger')}</div></div>${safeUrl(a.url)?`<p><a href="${E(safeUrl(a.url))}" target="_blank" rel="noopener noreferrer">外部成果物を開く</a></p>`:''}<div class="artifact-body">${E(a.body||'（本文なし）')}</div>${a.related.length?`<p class="muted space">関連成果物：${E(a.related.map(artifactName).join('、'))}</p>`:''}</section>`).join('')||empty('成果物がありません')}</div>`}
 function quality(){const pairs=p.phases.flatMap(ph=>ph.verifies.map(id=>[phaseName(id),ph.name]));return head('VERIFICATION','品質・検証','V字モデルの対応関係、成果物の承認状況、依存関係の警告を確認します。',btn('テスト管理・報告書','nav','documents','primary'))+`<div class="split"><section class="card"><h2>設計・テストの検証関係</h2><div class="vmodel">${pairs.map(([a,b])=>`<div class="vpair"><div class="vnode">${E(a)}</div><div class="vline">← 検証</div><div class="vnode">${E(b)}</div></div>`).join('')||empty('検証関係がありません')}</div><h2 class="space">依存関係の警告</h2>${warnings(p).map(w=>`<div class="notice">${E(w)}</div>`).join('')||empty('警告なし')}</section><section class="card"><h2>未承認の成果物</h2>${p.artifacts.filter(a=>a.status!=='承認済').map(a=>`<div class="list-row"><div>${E(a.name)}<div class="muted">${E(phaseName(a.phaseId))} ${chip(a.status)}</div></div>${btn('確認','edit-artifact',a.id)}</div>`).join('')||empty('未承認成果物なし')}<p class="muted space">承認状態は利用者が手動で設定します。権限管理・正式な承認履歴は未実装です。</p></section></div>`}
-function settings(){return head('WORKSPACE SETTINGS','設定・外部連携','データはこのブラウザに保存されます。定期的にJSONを出力してください。')+`<div class="stack"><section class="card"><h2>プロジェクト</h2><div class="setting-row"><div><strong>${E(p.name)}</strong><div class="muted">現在のワークスペース</div></div>${btn('名称変更','rename')}</div><div class="setting-row"><div><strong>新しいプロジェクト</strong><div class="muted">標準ウォーターフォール・V字モデル・空の定義から開始</div></div>${btn('作成','new-project','','primary')}</div><div class="setting-row"><div><strong>JSONバックアップ</strong><div class="muted">全工程・タスク・成果物を移行・復元</div></div><div class="actions">${btn('出力','export')}${btn('読み込み','import')}</div></div></section><section class="card"><h2>外部サービス参照</h2><p class="muted">現在はURLの登録・外部ファイルを開く機能のみ。OAuth、APIによるファイル作成・同期は未実装です。</p>${Object.entries(providers).filter(([k])=>k!=='local').map(([k,v])=>`<div class="setting-row"><strong>${E(v)}</strong><span class="chip">URL参照のみ</span></div>`).join('')}</section><section class="card"><h2>OSS情報</h2><p>Waterfall Workbench v0.1.4 / MIT License</p><p class="muted">個社の開発プロセスを編集・共有できる開発支援ツール。</p></section></div>`}
+function settings(){return head('WORKSPACE SETTINGS','設定・外部連携','保存先とJSONバックアップを管理できます。')+`<div class="stack"><section class="card"><h2>プロジェクト</h2><div class="setting-row"><div><strong>${E(p.name)}</strong><div class="muted">現在のワークスペース</div></div>${btn('名称変更','rename')}</div><div class="setting-row"><div><strong>新しいプロジェクト</strong><div class="muted">標準ウォーターフォール・V字モデル・空の定義から開始</div></div>${btn('作成','new-project','','primary')}</div><div class="setting-row"><div><strong>JSONバックアップ</strong><div class="muted">全工程・タスク・成果物を移行・復元</div></div><div class="actions">${btn('出力','export')}${btn('読み込み','import')}</div></div></section><section class="card"><h2>外部サービス参照</h2><p class="muted">現在はURLの登録・外部ファイルを開く機能のみ。OAuth、APIによるファイル作成・同期は未実装です。</p>${Object.entries(providers).filter(([k])=>k!=='local').map(([k,v])=>`<div class="setting-row"><strong>${E(v)}</strong><span class="chip">URL参照のみ</span></div>`).join('')}</section><section class="card"><h2>OSS情報</h2><p>Waterfall Workbench v0.1.4 / MIT License</p><p class="muted">個社の開発プロセスを編集・共有できる開発支援ツール。</p></section></div>`}
 const inp=(name,label,val='',type='text',required=false)=>`<label>${E(label)}<input name="${name}" type="${type}" value="${E(val)}" ${required?'required':''}></label>`;
 const area=(name,label,val='',cls='')=>`<label>${E(label)}<textarea name="${name}" class="${cls}">${E(val)}</textarea></label>`;
 const select=(name,label,options,val,multiple=false)=>`<label>${E(label)}<select name="${name}" ${multiple?'multiple':''}>${options.map(([k,v])=>`<option value="${E(k)}" ${(multiple?(val??[]).includes(k):val===k)?'selected':''}>${E(v)}</option>`).join('')}</select></label>`;
 const opts=arr=>arr.map(x=>[x.id,x.name]);const simple=arr=>arr.map(x=>[x,x]);
 function openDialog(title,body,fn){$('#dialogTitle').textContent=title;$('#dialogBody').innerHTML=body;$('#dialogError').textContent='';dialogSave=fn;$('#dialog').showModal()}
-function phaseEdit(id){const old=p.phases.find(x=>x.id===id),x=old??{id:uid(),name:'',why:'',how:'',artifact:'',outline:'',check:'',depends:[],verifies:[]},others=opts(p.phases.filter(y=>y.id!==x.id));openDialog(old?'工程を編集':'工程を追加',inp('name','工程名',x.name,'text',true)+area('why','目的',x.why)+area('how','手順・解説',x.how)+inp('artifact','標準成果物名',x.artifact)+area('outline','記載項目（／区切り）',x.outline)+area('check','完了条件',x.check)+select('depends','先行工程（複数選択可）',others,x.depends,true)+select('verifies','検証対象工程（複数選択可）',others,x.verifies,true),f=>{const next={...x,...Object.fromEntries(f),depends:f.getAll('depends'),verifies:f.getAll('verifies')};selected=x.id;save({...p,phases:old?p.phases.map(y=>y.id===x.id?next:y):[...p.phases,next]})})}
-function taskEdit(id,phid){if(!p.phases.length)throw Error('先に工程を追加してください');const old=p.tasks.find(x=>x.id===id),x=old??{id:uid(),phaseId:phid||p.phases[0].id,name:'',owner:'',status:'未着手',start:'',end:'',notes:'',depends:[]};const phases=old&&p.artifacts.some(a=>a.taskId===x.id)?p.phases.filter(ph=>ph.id===x.phaseId):p.phases;openDialog(old?'タスクを編集':'タスクを追加',inp('name','タスク名',x.name,'text',true)+select('phaseId','工程',opts(phases),x.phaseId)+`<div class="form-grid">${inp('owner','担当者',x.owner)}${select('status','状態',simple(statuses),x.status)}${inp('start','開始日',x.start,'date')}${inp('end','終了日',x.end,'date')}</div>`+area('notes','メモ・作業手順',x.notes)+select('depends','先行タスク（複数選択可）',opts(p.tasks.filter(y=>y.id!==x.id)),x.depends,true),f=>{const next={...x,...Object.fromEntries(f),depends:f.getAll('depends')};save({...p,tasks:old?p.tasks.map(y=>y.id===x.id?next:y):[...p.tasks,next]})})}
-function artifactEdit(id,phid){if(!p.phases.length)throw Error('先に工程を追加してください');const old=p.artifacts.find(a=>a.id===id),ph=p.phases.find(x=>x.id===(old?.phaseId||phid))??p.phases[0],x=old??{id:uid(),phaseId:ph.id,taskId:'',name:ph.artifact||'',status:'下書き',body:ph.outline?`# ${ph.artifact}\n\n${ph.outline.split('／').map(s=>`## ${s}\n\n`).join('\n')}`:'',provider:'local',url:'',related:[]};openDialog(old?'成果物を編集':'成果物を追加',`<p class="muted">工程：${E(ph.name)}</p>`+inp('name','成果物名',x.name,'text',true)+select('taskId','関連タスク',[['','なし'],...opts(p.tasks.filter(t=>t.phaseId===ph.id))],x.taskId)+select('status','承認状態',simple(artifactStatuses),x.status)+select('provider','保存先・参照先',Object.entries(providers),x.provider)+inp('url','外部URL（任意）',x.url,'url')+area('body','Markdown本文',x.body,'body')+select('related','関連成果物（複数選択可）',opts(p.artifacts.filter(a=>a.id!==x.id)),x.related,true),f=>{const next={...x,...Object.fromEntries(f),related:f.getAll('related')};save({...p,artifacts:old?p.artifacts.map(a=>a.id===x.id?next:a):[...p.artifacts,next]})})}
+function phaseEdit(id){const old=p.phases.find(x=>x.id===id),x=old??{id:uid(),name:'',why:'',how:'',artifact:'',outline:'',check:'',depends:[],verifies:[]},others=opts(p.phases.filter(y=>y.id!==x.id));openDialog(old?'工程を編集':'工程を追加',inp('name','工程名',x.name,'text',true)+area('why','目的',x.why)+area('how','手順・解説',x.how)+inp('artifact','標準成果物名',x.artifact)+area('outline','記載項目（／区切り）',x.outline)+area('check','完了条件',x.check)+select('depends','先行工程（複数選択可）',others,x.depends,true)+select('verifies','検証対象工程（複数選択可）',others,x.verifies,true),async f=>{const next={...x,...Object.fromEntries(f),depends:f.getAll('depends'),verifies:f.getAll('verifies')};selected=x.id;await persist({...p,phases:old?p.phases.map(y=>y.id===x.id?next:y):[...p.phases,next]})})}
+function taskEdit(id,phid){if(!p.phases.length)throw Error('先に工程を追加してください');const old=p.tasks.find(x=>x.id===id),x=old??{id:uid(),phaseId:phid||p.phases[0].id,name:'',owner:'',status:'未着手',start:'',end:'',notes:'',depends:[]};const phases=old&&p.artifacts.some(a=>a.taskId===x.id)?p.phases.filter(ph=>ph.id===x.phaseId):p.phases;openDialog(old?'タスクを編集':'タスクを追加',inp('name','タスク名',x.name,'text',true)+select('phaseId','工程',opts(phases),x.phaseId)+`<div class="form-grid">${inp('owner','担当者',x.owner)}${select('status','状態',simple(statuses),x.status)}${inp('start','開始日',x.start,'date')}${inp('end','終了日',x.end,'date')}</div>`+area('notes','メモ・作業手順',x.notes)+select('depends','先行タスク（複数選択可）',opts(p.tasks.filter(y=>y.id!==x.id)),x.depends,true),async f=>{const next={...x,...Object.fromEntries(f),depends:f.getAll('depends')};await persist({...p,tasks:old?p.tasks.map(y=>y.id===x.id?next:y):[...p.tasks,next]})})}
+function artifactEdit(id,phid){if(!p.phases.length)throw Error('先に工程を追加してください');const old=p.artifacts.find(a=>a.id===id),ph=p.phases.find(x=>x.id===(old?.phaseId||phid))??p.phases[0],x=old??{id:uid(),phaseId:ph.id,taskId:'',name:ph.artifact||'',status:'下書き',body:ph.outline?`# ${ph.artifact}\n\n${ph.outline.split('／').map(s=>`## ${s}\n\n`).join('\n')}`:'',provider:'local',url:'',related:[]};openDialog(old?'成果物を編集':'成果物を追加',`<p class="muted">工程：${E(ph.name)}</p>`+inp('name','成果物名',x.name,'text',true)+select('taskId','関連タスク',[['','なし'],...opts(p.tasks.filter(t=>t.phaseId===ph.id))],x.taskId)+select('status','承認状態',simple(artifactStatuses),x.status)+select('provider','保存先・参照先',Object.entries(providers),x.provider)+inp('url','外部URL（任意）',x.url,'url')+area('body','Markdown本文',x.body,'body')+select('related','関連成果物（複数選択可）',opts(p.artifacts.filter(a=>a.id!==x.id)),x.related,true),async f=>{const next={...x,...Object.fromEntries(f),related:f.getAll('related')};await persist({...p,artifacts:old?p.artifacts.map(a=>a.id===x.id?next:a):[...p.artifacts,next]})})}
 
 const resetResult=t=>({...t,status:'未実施',actual:'',executedOn:'',defect:''});
 const nextCode=(items,prefix)=>{let n=1;while(items.some(x=>x.code===prefix+String(n).padStart(3,'0')))n++;return prefix+String(n).padStart(3,'0')};
@@ -280,24 +393,103 @@ function phaseDocumentPanel(ph){const kinds=documentsForPhase(ph);return kinds.l
 function openPhaseData(id){const ph=p.phases.find(x=>x.id===id),k=documentsForPhase(ph)[0],group=reportDefs[k]?.[1];if(group==='testing'){reportGroup='testing';go('documents');return}dataGroup=group||'planning';recordKind=Object.keys(recordDefs).find(k=>recordDefs[k].group===dataGroup)||'';go('data')}
 function assertUnreferenced(target,id){const refs=referenceUsers(p,target,id);if(refs.length)throw Error('先に関連付けを解除してください：'+refs.join('、'))}
 function dataPage(){const kinds=Object.entries(recordDefs).filter(([k,d])=>d.group===dataGroup);const d=recordDefs[recordKind];const rows=d?recordList(p,recordKind):[];return head('SHARED PROJECT DATA','設計・管理データ','一度登録した情報を複数の成果物で再利用します。',btn('文書生成','nav','documents','primary'))+`<section class="card"><div class="page-head"><div><h2>プロジェクト共通情報</h2><p class="muted">計画書・要件定義書・設計書・リリース計画書で共通利用。</p></div>${btn('共通情報を編集','project-info')}</div><div class="doc-grid">${projectFields.filter(([k])=>['purpose','scope','architecture','releaseDate'].includes(k)).map(([k,l])=>`<div class="doc-tile"><strong>${E(l)}</strong><p class="muted">${E(p.projectInfo[k]||'未設定（要確認）')}</p></div>`).join('')}</div></section><section class="card space"><h2>工程別の登録データ</h2><div class="category-tabs">${Object.entries(documentGroups).map(([k,v])=>btn(v,'data-group',k,dataGroup===k?'primary':'')).join('')}</div>${dataGroup==='requirements'||dataGroup==='testing'?`<p class="muted space">機能・受入条件、テストケース・実績は専用画面で管理します。 ${btn('機能・テストを管理','nav','documents')}</p>`:''}<div class="category-tabs space">${kinds.map(([k,v])=>btn(v.name+' ('+recordList(p,k).length+')','record-kind',k,recordKind===k?'primary':'')).join('')}</div>${d?`<div class="page-head space"><div><h2>${E(d.name)}一覧</h2><p class="muted">関連先はIDで保存され、名称を変更しても参照は維持されます。</p></div>${btn('＋ '+d.name,'new-record',recordKind,'primary')}</div>${rows.length?`<div class="table-wrap shared-table"><table><thead><tr><th>ID・名称</th>${d.fields.map(([,l])=>`<th>${E(l)}</th>`).join('')}<th>操作</th></tr></thead><tbody>${rows.map((r,i)=>`<tr><td><strong>${E(r.code+' '+r.name)}</strong></td>${d.fields.map(([f,,t])=>`<td>${E(t?.startsWith('@')?recordLabel(p,t.slice(1),r[f]):r[f]||'未設定')}</td>`).join('')}<td><div class="actions">${btn('編集','edit-record',r.id)}${btn('削除','delete-record',r.id,'danger')}${['business','release'].includes(recordKind)?btn('↑','record-up',r.id)+btn('↓','record-down',r.id):''}</div></td></tr>`).join('')}</tbody></table></div>`:empty('データがありません。登録してください。')}`:''}</section><section class="card space"><h2>この工程の成果物</h2><div class="doc-grid">${Object.entries(reportDefs).filter(([k,v])=>v[1]===dataGroup).map(([k,v])=>`<div class="doc-tile"><h3>${E(v[0])}</h3>${btn('自動生成','generate-document',k,'primary')} ${btn('MD出力','download-document',k)}</div>`).join('')}</div></section>`}
-function projectInfoEdit(){openDialog('プロジェクト共通情報',projectFields.map(([k,l,t])=>t==='date'?inp(k,l,p.projectInfo[k],'date'):area(k,l,p.projectInfo[k])).join(''),f=>save({...p,projectInfo:{...p.projectInfo,...Object.fromEntries(f)}}))}
-function recordEdit(kind,id){const d=recordDefs[kind];if(!d)throw Error('データ種別が不正です');const rows=recordList(p,kind),old=rows.find(r=>r.id===id),x=old??{id:uid(),code:nextCode(rows,d.prefix),name:'',...Object.fromEntries(d.fields.map(([k,,t])=>[k,t==='cardinality'?cardinalities[0]:'']))};openDialog((old?'編集：':'登録：')+d.name,inp('code','管理番号',x.code,'text',true)+inp('name','名称',x.name,'text',true)+d.fields.map(([k,l,t])=>t?.startsWith('@')?select(k,l,[['','未設定'],...recordList(p,t.slice(1)).map(r=>[r.id,r.code+' '+r.name])],x[k]):t==='cardinality'?select(k,l,simple(cardinalities),x[k]):t==='date'?inp(k,l,x[k],'date'):area(k,l,x[k])).join(''),f=>{const n={...x,...Object.fromEntries(f)};save({...p,records:{...p.records,[kind]:old?rows.map(r=>r.id===id?n:r):[...rows,n]}})})}
-function featureEdit(id){const old=p.features.find(x=>x.id===id),x=old??{id:uid(),code:nextCode(p.features,'F-'),name:'',actor:'',description:'',acceptance:'',priority:'中'};openDialog(old?'機能を編集':'機能を追加',inp('code','機能ID',x.code,'text',true)+inp('name','機能名',x.name,'text',true)+inp('actor','利用者',x.actor)+area('description','機能概要',x.description)+area('acceptance','受入条件',x.acceptance)+select('priority','優先度',simple(['高','中','低']),x.priority),f=>{const n={...x,...Object.fromEntries(f)};const changed=old&&['name','actor','description','acceptance'].some(k=>old[k]!==n[k]);if(changed&&p.testCases.some(t=>t.featureId===id&&t.status!=='未実施')&&!confirm('仕様変更に伴い関連ケースの現在の実施結果を未実施に戻しますか？ 過去の文書は変更しません。'))throw Error('変更を中止しました');save({...p,features:old?p.features.map(y=>y.id===id?n:y):[...p.features,n],testCases:changed?p.testCases.map(t=>t.featureId===id?resetResult(t):t):p.testCases})})}
-function caseEdit(id){if(!p.features.length)throw Error('先に機能を登録してください');const old=p.testCases.find(t=>t.id===id),x=old??{id:uid(),code:nextCode(p.testCases,'TC-'),featureId:p.features[0].id,level:'システム',name:'',steps:'',expected:'',owner:'',status:'未実施',actual:'',executedOn:'',defect:''};openDialog(old?'テストケースを編集':'テストケースを追加',inp('code','ケースID',x.code,'text',true)+inp('name','名称',x.name,'text',true)+select('featureId','対象機能',p.features.map(f=>[f.id,f.code+' '+f.name]),x.featureId)+select('level','テストレベル',simple(testLevels),x.level)+area('steps','実施手順・入力データ',x.steps)+area('expected','期待結果（必須）',x.expected)+inp('owner','担当者',x.owner),f=>{let n={...x,...Object.fromEntries(f)};if(old&&old.status!=='未実施'&&['featureId','level','name','steps','expected'].some(k=>old[k]!==n[k])){if(!confirm('ケース変更のため実施結果を未実施に戻しますか？'))throw Error('変更を中止しました');n=resetResult(n)}save({...p,testCases:old?p.testCases.map(t=>t.id===id?n:t):[...p.testCases,n]})})}
-function resultEdit(id){const t=p.testCases.find(x=>x.id===id);if(!t)throw Error('ケースがありません');openDialog('テスト結果を記録',`<p><strong>${E(t.code+' '+t.name)}</strong></p><p class="muted">手順：${E(t.steps)}<br>期待結果：${E(t.expected)}</p>`+select('status','判定',simple(testStatuses),t.status)+area('actual','実績・観察結果（実施時必須）',t.actual)+inp('executedOn','実施日（実施時必須）',t.executedOn||dateOffset(0),'date')+area('defect','不具合ID・残課題・備考',t.defect),f=>{let n={...t,...Object.fromEntries(f)};if(n.status==='未実施')n=resetResult(n);save({...p,testCases:p.testCases.map(y=>y.id===id?n:y)})})}
-function planEdit(){openDialog('テスト計画の条件',area('environment','環境・テストデータ',p.testPlan.environment)+area('approach','実施方針・対象外',p.testPlan.approach)+area('criteria','終了条件・残存不具合の扱い',p.testPlan.criteria),f=>save({...p,testPlan:Object.fromEntries(f)}))}
-function generateEdit(kind,phaseId=''){if(!p.phases.length)throw Error('成果物として保存するには先に工程を追加してください。MD出力は可能です。');const name=documentKinds[kind],body=generateDocument(p,kind),preferred=p.phases.find(ph=>ph.id===phaseId)??p.phases.find(ph=>ph.id===reportDefs[kind][2])??p.phases.find(ph=>ph.artifact===name)??p.phases[0];openDialog(name+'の自動生成',`<p class="muted">最新の登録データから生成しました。未入力は要確認と表示されます。新規下書きとして保存するか、既存のローカル下書きを明示的に更新できます。承認済みの文書は上書きしません。</p>`+select('phaseId','保存先工程',opts(p.phases),preferred.id)+select('replaceId','保存方法',[['','新規の下書きとして保存'],...p.artifacts.filter(a=>a.name===name&&a.status==='下書き'&&a.provider==='local'&&!a.url).map(a=>[a.id,'既存下書きを更新：'+phaseName(a.phaseId)+' / '+a.name])],'')+area('body','生成内容（Markdown・編集可能）',body,'body'),f=>{const ph=p.phases.find(x=>x.id===f.get('phaseId')),old=p.artifacts.find(a=>a.id===f.get('replaceId'));if(old){if(old.phaseId!==ph.id)throw Error('更新する下書きと保存先工程を一致させてください');if(old.status!=='下書き'||old.provider!=='local'||old.url)throw Error('更新できるのはローカル下書きのみです');if(!confirm('既存の下書き本文を置き換えますか？'))throw Error('更新を中止しました');save({...p,artifacts:p.artifacts.map(a=>a.id===old.id?{...a,body:f.get('body')}:a)})}else save({...p,artifacts:[...p.artifacts,{id:uid(),phaseId:ph.id,taskId:'',name,status:'下書き',body:f.get('body'),provider:'local',url:'',related:[]}]});go('artifacts')})}
+function projectInfoEdit(){openDialog('プロジェクト共通情報',projectFields.map(([k,l,t])=>t==='date'?inp(k,l,p.projectInfo[k],'date'):area(k,l,p.projectInfo[k])).join(''),f=>persist({...p,projectInfo:{...p.projectInfo,...Object.fromEntries(f)}}))}
+function recordEdit(kind,id){const d=recordDefs[kind];if(!d)throw Error('データ種別が不正です');const rows=recordList(p,kind),old=rows.find(r=>r.id===id),x=old??{id:uid(),code:nextCode(rows,d.prefix),name:'',...Object.fromEntries(d.fields.map(([k,,t])=>[k,t==='cardinality'?cardinalities[0]:'']))};openDialog((old?'編集：':'登録：')+d.name,inp('code','管理番号',x.code,'text',true)+inp('name','名称',x.name,'text',true)+d.fields.map(([k,l,t])=>t?.startsWith('@')?select(k,l,[['','未設定'],...recordList(p,t.slice(1)).map(r=>[r.id,r.code+' '+r.name])],x[k]):t==='cardinality'?select(k,l,simple(cardinalities),x[k]):t==='date'?inp(k,l,x[k],'date'):area(k,l,x[k])).join(''),async f=>{const n={...x,...Object.fromEntries(f)};await persist({...p,records:{...p.records,[kind]:old?rows.map(r=>r.id===id?n:r):[...rows,n]}})})}
+function featureEdit(id){const old=p.features.find(x=>x.id===id),x=old??{id:uid(),code:nextCode(p.features,'F-'),name:'',actor:'',description:'',acceptance:'',priority:'中'};openDialog(old?'機能を編集':'機能を追加',inp('code','機能ID',x.code,'text',true)+inp('name','機能名',x.name,'text',true)+inp('actor','利用者',x.actor)+area('description','機能概要',x.description)+area('acceptance','受入条件',x.acceptance)+select('priority','優先度',simple(['高','中','低']),x.priority),async f=>{const n={...x,...Object.fromEntries(f)};const changed=old&&['name','actor','description','acceptance'].some(k=>old[k]!==n[k]);if(changed&&p.testCases.some(t=>t.featureId===id&&t.status!=='未実施')&&!confirm('仕様変更に伴い関連ケースの現在の実施結果を未実施に戻しますか？ 過去の文書は変更しません。'))throw Error('変更を中止しました');await persist({...p,features:old?p.features.map(y=>y.id===id?n:y):[...p.features,n],testCases:changed?p.testCases.map(t=>t.featureId===id?resetResult(t):t):p.testCases})})}
+function caseEdit(id){if(!p.features.length)throw Error('先に機能を登録してください');const old=p.testCases.find(t=>t.id===id),x=old??{id:uid(),code:nextCode(p.testCases,'TC-'),featureId:p.features[0].id,level:'システム',name:'',steps:'',expected:'',owner:'',status:'未実施',actual:'',executedOn:'',defect:''};openDialog(old?'テストケースを編集':'テストケースを追加',inp('code','ケースID',x.code,'text',true)+inp('name','名称',x.name,'text',true)+select('featureId','対象機能',p.features.map(f=>[f.id,f.code+' '+f.name]),x.featureId)+select('level','テストレベル',simple(testLevels),x.level)+area('steps','実施手順・入力データ',x.steps)+area('expected','期待結果（必須）',x.expected)+inp('owner','担当者',x.owner),async f=>{let n={...x,...Object.fromEntries(f)};if(old&&old.status!=='未実施'&&['featureId','level','name','steps','expected'].some(k=>old[k]!==n[k])){if(!confirm('ケース変更のため実施結果を未実施に戻しますか？'))throw Error('変更を中止しました');n=resetResult(n)}await persist({...p,testCases:old?p.testCases.map(t=>t.id===id?n:t):[...p.testCases,n]})})}
+function resultEdit(id){const t=p.testCases.find(x=>x.id===id);if(!t)throw Error('ケースがありません');openDialog('テスト結果を記録',`<p><strong>${E(t.code+' '+t.name)}</strong></p><p class="muted">手順：${E(t.steps)}<br>期待結果：${E(t.expected)}</p>`+select('status','判定',simple(testStatuses),t.status)+area('actual','実績・観察結果（実施時必須）',t.actual)+inp('executedOn','実施日（実施時必須）',t.executedOn||dateOffset(0),'date')+area('defect','不具合ID・残課題・備考',t.defect),async f=>{let n={...t,...Object.fromEntries(f)};if(n.status==='未実施')n=resetResult(n);await persist({...p,testCases:p.testCases.map(y=>y.id===id?n:y)})})}
+function planEdit(){openDialog('テスト計画の条件',area('environment','環境・テストデータ',p.testPlan.environment)+area('approach','実施方針・対象外',p.testPlan.approach)+area('criteria','終了条件・残存不具合の扱い',p.testPlan.criteria),f=>persist({...p,testPlan:Object.fromEntries(f)}))}
+function generateEdit(kind,phaseId=''){if(!p.phases.length)throw Error('成果物として保存するには先に工程を追加してください。MD出力は可能です。');const name=documentKinds[kind],body=generateDocument(p,kind),preferred=p.phases.find(ph=>ph.id===phaseId)??p.phases.find(ph=>ph.id===reportDefs[kind][2])??p.phases.find(ph=>ph.artifact===name)??p.phases[0];openDialog(name+'の自動生成',`<p class="muted">最新の登録データから生成しました。未入力は要確認と表示されます。新規下書きとして保存するか、既存のローカル下書きを明示的に更新できます。承認済みの文書は上書きしません。</p>`+select('phaseId','保存先工程',opts(p.phases),preferred.id)+select('replaceId','保存方法',[['','新規の下書きとして保存'],...p.artifacts.filter(a=>a.name===name&&a.status==='下書き'&&a.provider==='local'&&!a.url).map(a=>[a.id,'既存下書きを更新：'+phaseName(a.phaseId)+' / '+a.name])],'')+area('body','生成内容（Markdown・編集可能）',body,'body'),async f=>{const ph=p.phases.find(x=>x.id===f.get('phaseId')),old=p.artifacts.find(a=>a.id===f.get('replaceId'));if(old){if(old.phaseId!==ph.id)throw Error('更新する下書きと保存先工程を一致させてください');if(old.status!=='下書き'||old.provider!=='local'||old.url)throw Error('更新できるのはローカル下書きのみです');if(!confirm('既存の下書き本文を置き換えますか？'))throw Error('更新を中止しました');await persist({...p,artifacts:p.artifacts.map(a=>a.id===old.id?{...a,body:f.get('body')}:a)})}else await persist({...p,artifacts:[...p.artifacts,{id:uid(),phaseId:ph.id,taskId:'',name,status:'下書き',body:f.get('body'),provider:'local',url:'',related:[]}]});go('artifacts')})}
 
 function download(name,data,type){const url=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 const filename=s=>s.replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').slice(0,80)||'project';
-$('#editor').addEventListener('submit',e=>{e.preventDefault();try{dialogSave(new FormData(e.currentTarget));$('#dialog').close()}catch(err){$('#dialogError').textContent=err.message}});
-$('#importFile').addEventListener('change',async e=>{const file=e.target.files[0];if(!file)return;try{if(file.size>20*1024*1024)throw Error('20 MB以下のJSONを選んでください');const data=validate(JSON.parse(await file.text()));if(confirm('現在のプロジェクトを置き換えますか？')){save(data, true);go('dashboard')}}catch(err){alert('読み込み失敗：'+err.message)}finally{e.target.value=''}});
+$('#editor').addEventListener('submit', async event => {
+ event.preventDefault();
+ if (submitting) return;
+ const form = event.currentTarget;
+ const submit = form.querySelector('[type=submit]');
+ submitting = true;
+ if (submit) submit.disabled = true;
+ try {
+  await dialogSave(new FormData(form));
+  $('#dialog').close();
+ } catch (error) {
+  $('#dialogError').textContent = error.message;
+ } finally {
+  submitting = false;
+  if (submit) submit.disabled = false;
+ }
+});
+$('#importFile').addEventListener('change', async event => {
+ const file = event.target.files[0];
+ if (!file || submitting || busy) return;
+ submitting = true;
+ try {
+  if (file.size > 20 * 1024 * 1024) throw Error('20 MB以下のJSONを選んでください');
+  const data = validate(JSON.parse(await file.text()));
+  if (sharedMode) await createSharedProject(data);
+  else if (confirm('現在のプロジェクトを置き換えますか？')) {
+   await persist(data, true);
+   go('dashboard');
+  }
+ } catch (error) {
+  alert('読み込み失敗：' + error.message);
+ } finally {
+  event.target.value = '';
+  submitting = false;
+ }
+});
 document.addEventListener('change',e=>{if(e.target.id==='filter'){filter=e.target.value;render()}});
-document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(!b)return;const a=b.dataset.action,id=b.dataset.id;try{switch(a){case 'nav':go(id);break;case 'new-feature':case 'edit-feature':featureEdit(id);break;case 'delete-feature':if(p.testCases.some(t=>t.featureId===id))throw Error('関連テストケースを先に削除してください');assertUnreferenced('features',id);if(confirm('機能を削除しますか？'))save({...p,features:p.features.filter(f=>f.id!==id)});break;case 'new-case':case 'edit-case':caseEdit(id);break;case 'case-result':resultEdit(id);break;case 'delete-case':assertUnreferenced('testCases',id);if(confirm('テストケースと実施結果を削除しますか？'))save({...p,testCases:p.testCases.filter(t=>t.id!==id)});break;case 'edit-plan':planEdit();break;case 'generate-document':generateEdit(id);break;case 'phase-document':generateEdit(id,selected);break;case 'report-group':reportGroup=id;render();break;case 'data-group':dataGroup=id;recordKind=Object.keys(recordDefs).find(k=>recordDefs[k].group===id)||'';render();break;case 'record-kind':recordKind=id;render();break;case 'phase-data':openPhaseData(id);break;case 'project-info':projectInfoEdit();break;case 'new-record':recordEdit(id);break;case 'edit-record':recordEdit(recordKind,id);break;case 'delete-record':if(confirm('このデータを削除しますか？'))save(removeRecord(p,recordKind,id));break;case 'record-up':case 'record-down':save({...p,records:{...p.records,[recordKind]:moveItem(recordList(p,recordKind),id,a==='record-up'?-1:1)}});break;case 'download-document':download(filename(documentKinds[id])+'.md',generateDocument(p,id),'text/markdown');break;case 'phase':
+document.addEventListener('click',async e=>{const b=e.target.closest('[data-action]');if(!b||busy||submitting)return;const a=b.dataset.action,id=b.dataset.id;try{
+ if (sharedMode && (a === 'workspace' || a.startsWith('shared-'))) {
+  busy = true;
+  try { await handleWorkspaceAction(a, id); }
+  finally { busy = false; }
+  return;
+ }
+ switch(a){case 'nav':go(id);break;case 'new-feature':case 'edit-feature':featureEdit(id);break;case 'delete-feature':if(p.testCases.some(t=>t.featureId===id))throw Error('関連テストケースを先に削除してください');assertUnreferenced('features',id);if(confirm('機能を削除しますか？'))await persist({...p,features:p.features.filter(f=>f.id!==id)});break;case 'new-case':case 'edit-case':caseEdit(id);break;case 'case-result':resultEdit(id);break;case 'delete-case':assertUnreferenced('testCases',id);if(confirm('テストケースと実施結果を削除しますか？'))await persist({...p,testCases:p.testCases.filter(t=>t.id!==id)});break;case 'edit-plan':planEdit();break;case 'generate-document':generateEdit(id);break;case 'phase-document':generateEdit(id,selected);break;case 'report-group':reportGroup=id;render();break;case 'data-group':dataGroup=id;recordKind=Object.keys(recordDefs).find(k=>recordDefs[k].group===id)||'';render();break;case 'record-kind':recordKind=id;render();break;case 'phase-data':openPhaseData(id);break;case 'project-info':projectInfoEdit();break;case 'new-record':recordEdit(id);break;case 'edit-record':recordEdit(recordKind,id);break;case 'delete-record':if(confirm('このデータを削除しますか？'))await persist(removeRecord(p,recordKind,id));break;case 'record-up':case 'record-down':await persist({...p,records:{...p.records,[recordKind]:moveItem(recordList(p,recordKind),id,a==='record-up'?-1:1)}});break;case 'download-document':download(filename(documentKinds[id])+'.md',generateDocument(p,id),'text/markdown');break;case 'phase':
  selected = id;
  go('phaseDetail');
  $('#phase-detail-title')?.focus();
  break;
 case 'phase-list':showPhaseList();break;
-case 'settings':go('settings');break;case 'edit-phase':phaseEdit(id);break;case 'delete-phase':if(confirm('工程と関連タスク・成果物を削除しますか？'))save(removePhase(p,id));break;case 'new-task':taskEdit('',id);break;case 'edit-task':taskEdit(id);break;case 'delete-task':if(confirm('タスクを削除しますか？'))save(removeTask(p,id));break;case 'new-artifact':artifactEdit('',id);break;case 'edit-artifact':artifactEdit(id);break;case 'delete-artifact':if(confirm('成果物を削除しますか？'))save(removeArtifact(p,id));break;case 'task-view':taskView=id;render();break;case 'close':$('#dialog').close();break;case 'export':download(filename(p.name)+'.json',JSON.stringify(p,null,2),'application/json');break;case 'export-md':{const x=p.artifacts.find(a=>a.id===id);if(x)download(filename(x.name)+'.md',x.body,'text/markdown');break}case 'import':$('#importFile').click();break;case 'rename':openDialog('プロジェクト名',inp('name','名称',p.name,'text',true),f=>save({...p,name:f.get('name')}));break;case 'new-project':openDialog('新規プロジェクト',inp('name','プロジェクト名','新規プロジェクト','text',true)+select('type','プロセステンプレート',[['v','V字モデル'],['linear','標準ウォーターフォール'],['blank','空のプロセス']],'v')+'<p class="notice">現在のデータは置き換わります。必要なら先にJSONを出力してください。</p>',f=>{if(!confirm('現在のデータを置き換えますか？'))throw Error('作成を中止しました');const next=template(f.get('type'));next.name=f.get('name');save(next, true);go('dashboard')});break}}catch(err){alert(err.message)}});
-render();
+case 'settings':go('settings');break;case 'edit-phase':phaseEdit(id);break;case 'delete-phase':if(confirm('工程と関連タスク・成果物を削除しますか？'))await persist(removePhase(p,id));break;case 'new-task':taskEdit('',id);break;case 'edit-task':taskEdit(id);break;case 'delete-task':if(confirm('タスクを削除しますか？'))await persist(removeTask(p,id));break;case 'new-artifact':artifactEdit('',id);break;case 'edit-artifact':artifactEdit(id);break;case 'delete-artifact':if(confirm('成果物を削除しますか？'))await persist(removeArtifact(p,id));break;case 'task-view':taskView=id;render();break;case 'close':$('#dialog').close();break;case 'export':download(filename(p.name)+'.json',JSON.stringify(p,null,2),'application/json');break;case 'export-md':{const x=p.artifacts.find(a=>a.id===id);if(x)download(filename(x.name)+'.md',x.body,'text/markdown');break}case 'import':$('#importFile').click();break;case 'rename':openDialog('プロジェクト名',inp('name','名称',p.name,'text',true),f=>persist({...p,name:f.get('name')}));break;case 'new-project':openDialog('新規プロジェクト',inp('name','プロジェクト名','新規プロジェクト','text',true)+select('type','プロセステンプレート',[['v','V字モデル'],['linear','標準ウォーターフォール'],['blank','空のプロセス']],'v')+(sharedMode?'':'<p class="notice">現在のデータは置き換わります。必要なら先にJSONを出力してください。</p>'),async f=>{const next=template(f.get('type'));next.name=f.get('name');if(sharedMode){await createSharedProject(next);return;}if(!confirm('現在のデータを置き換えますか？'))throw Error('作成を中止しました');await persist(next, true);go('dashboard')});break}}catch(err){alert(err.message)}});
+async function handleWorkspaceAction(action, id) {
+ switch (action) {
+  case 'workspace': return showWorkspace();
+  case 'shared-open': return openSharedProject(id);
+  case 'shared-sharing': return showSharing();
+  case 'shared-accept': {
+   const {id: projectId} = await api('/api/invitations/' + id + '/accept', 'POST');
+   return openSharedProject(projectId);
+  }
+  case 'shared-logout':
+   await api('/auth/logout', 'POST');
+   workspace = null;
+   activeProject = null;
+   sharing = null;
+   p = template('blank');
+   return go('workspace');
+  case 'shared-invite':
+   return openDialog('メンバーを招待',
+    inp('email', 'メールアドレス', '', 'email', true)
+    + select('role', '権限', [['editor', '編集者'], ['viewer', '閲覧者']], 'viewer'),
+    async form => {
+     await api('/api/projects/' + activeProject.id + '/invitations', 'POST', Object.fromEntries(form));
+     await showSharing();
+    });
+  case 'shared-remove':
+  case 'shared-revoke': {
+   const resource = action === 'shared-remove' ? 'members' : 'invitations';
+   if (!confirm(action === 'shared-remove' ? '共有を解除しますか？' : '招待を取り消しますか？')) return;
+   await api('/api/projects/' + activeProject.id + '/' + resource + '/' + id, 'DELETE');
+   return showSharing();
+  }
+ }
+}
+
+if (sharedMode) {
+ $('#projectName').dataset.action = 'workspace';
+ $('#main').textContent = '読み込み中';
+ showWorkspace();
+} else render();
