@@ -54,9 +54,9 @@ function projectData(value) {
  return {data, serialized};
 }
 
-async function prepareProjectWrite(db, data) {
- // Large JSONB writes can spend longer compressing data on a shared database.
- if (Buffer.byteLength(data) > 1024 * 1024) await db.query("SET LOCAL statement_timeout = '15s'");
+function allowProjectTransferTime(db) {
+ // JSONB compression and transfer can take longer for large documents.
+ return db.query("SET LOCAL statement_timeout = '15s'");
 }
 
 export async function createSharedApp(env) {
@@ -142,7 +142,7 @@ export async function createSharedApp(env) {
     const body = await readJson(req);
     const {data, serialized} = projectData(body.data);
     const project = await transaction(async db => {
-     await prepareProjectWrite(db, serialized);
+     if (Buffer.byteLength(serialized) > 1024 * 1024) await allowProjectTransferTime(db);
      const {rows: [created]} = await db.query('INSERT INTO projects(data) VALUES ($1) RETURNING id,revision', [serialized]);
      await db.query("INSERT INTO project_members(project_id,account_id,role) VALUES ($1,$2,'owner')", [created.id, account.id]);
      return {...created, role: 'owner'};
@@ -157,9 +157,12 @@ export async function createSharedApp(env) {
    }
    if (resource !== 'projects') reject(404, 'ページが見つかりません。');
    if (section === undefined && req.method === 'GET') {
-    const {rows: [project]} = await pool.query(
-     'SELECT p.id,p.data,p.revision,m.role FROM projects p JOIN project_members m ON m.project_id=p.id WHERE p.id=$1 AND m.account_id=$2',
-     [id, account.id]);
+    const {rows: [project]} = await transaction(async db => {
+     await allowProjectTransferTime(db);
+     return db.query(
+      'SELECT p.id,p.data,p.revision,m.role FROM projects p JOIN project_members m ON m.project_id=p.id WHERE p.id=$1 AND m.account_id=$2',
+      [id, account.id]);
+    });
     if (!project) reject(404, 'プロジェクトが見つかりません。');
     return send(res, 200, project);
    }
@@ -169,7 +172,7 @@ export async function createSharedApp(env) {
     if (!Number.isSafeInteger(revision) || revision < 1 || revision > 2147483646) reject(400, '更新番号が不正です。');
     const {data, serialized} = projectData(body.data);
     const result = await authorizedWrite(id, account.id, ['owner', 'editor'], async db => {
-     await prepareProjectWrite(db, serialized);
+     if (Buffer.byteLength(serialized) > 1024 * 1024) await allowProjectTransferTime(db);
      const {rows: [updated]} = await db.query(
       'UPDATE projects SET data=$1, revision=revision+1 WHERE id=$2 AND revision=$3 RETURNING revision',
       [serialized, id, revision]);
