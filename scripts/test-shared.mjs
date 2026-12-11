@@ -153,4 +153,11 @@ test('大きなJSONの復元と、保存できない形式・容量の拒否', a
  await call(owner, '/api/projects', 413, 'POST', {data: project});
  assert.deepEqual((await call(owner, '/api/workspace', 200)).projects, before.projects);
  assert.equal((await call(owner, path, 200)).revision, 1);
+ const renamed = {...imported.data, name: '大容量プロジェクトの更新'};
+ const updated = await call(owner, path, 200, 'PUT', {data: renamed, revision: 1});
+ assert.equal(updated.revision, 2);
+ const reopened = await call(owner, path, 200);
+ assert.equal(reopened.revision, 2);
+ assert.equal(reopened.data.name, renamed.name);
+ assert.equal(reopened.data.artifacts[0].body, renamed.artifacts[0].body);
 });

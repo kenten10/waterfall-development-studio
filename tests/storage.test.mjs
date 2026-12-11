@@ -53,8 +53,8 @@ test('Web Locks対応時は同時に保存しても確定する書き込みは�
  const original = template();
  let stored = JSON.stringify(original);
  const storage = {getItem: () => stored, setItem: (_, value) => {stored = value;}};
- const {promise, resolve} = Promise.withResolvers();
- let pending = promise;
+ let resolve;
+ let pending = new Promise(release => {resolve = release;});
  let requests = 0;
  const navigator = {locks: {request(name, write) {
   assert.equal(name, 'test');
