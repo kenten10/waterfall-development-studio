@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {template} from '../src/core.mjs';
+import {maxProjectJsonBytes, template} from '../src/core.mjs';
 
 try { process.loadEnvFile(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
 const base = new URL('http://127.0.0.1:' + (process.env.WORKBENCH_PORT || '4173'));
@@ -8,9 +8,8 @@ const identity = new URL('http://127.0.0.1:' + (process.env.WORKBENCH_IDENTITY_P
 const password = process.env.WORKBENCH_DEV_PASSWORD;
 assert.ok(password, 'WORKBENCH_DEV_PASSWORD is required for the local integration test');
 
-function browser() {
- const cookies = new Map();
- return async (url, options = {}) => {
+function browser(cookies = new Map()) {
+ const session = async (url, options = {}) => {
   const destination = new URL(url, base);
   assert.ok([base.origin, identity.origin].includes(destination.origin));
   const jar = cookies.get(destination.origin) ?? new Map();
@@ -25,6 +24,8 @@ function browser() {
   }
   return response;
  };
+ session.fork = () => browser(new Map([...cookies].map(([origin, jar]) => [origin, new Map(jar)])));
+ return session;
 }
 
 async function login(name) {
@@ -66,10 +67,12 @@ test('Composeの4ユーザーでOIDC、招待、プロジェクト隔離、書�
  await call(anonymous, '/api/projects', 401, 'POST', {data: template('blank')});
  const [owner, editor, viewer, outsider] = await Promise.all(['owner', 'editor', 'viewer', 'outsider'].map(login));
  const name = '共有テスト ' + crypto.randomUUID();
- const {id} = await call(owner, '/api/projects', 201, 'POST', {data: {...template('v'), name}});
+ const created = await call(owner, '/api/projects', 201, 'POST', {data: {...template('v'), name}});
+ const {id} = created;
  const project = '/api/projects/' + id;
  const other = await call(outsider, '/api/projects', 201, 'POST', {data: {...template('blank'), name: '別プロジェクト'}});
  const saved = await call(owner, project, 200);
+ assert.deepEqual(created, saved);
  assert.equal(saved.role, 'owner');
  assert.equal(saved.data.name, name);
  assert.equal(saved.revision, 1);
@@ -101,11 +104,53 @@ test('Composeの4ユーザーでOIDC、招待、プロジェクト隔離、書�
  assert.equal(edited.revision, 2);
  assert.equal((await call(viewer, project, 200)).data.name, changes.name);
  await call(owner, project, 409, 'PUT', {data: saved.data, revision: 1});
+ const concurrentNames = ['並行更新1', '並行更新2'];
+ const writes = await Promise.all(concurrentNames.map(name => editor(project, {
+  method: 'PUT',
+  headers: {Origin: base.origin, 'Content-Type': 'application/json'},
+  body: JSON.stringify({data: {...changes, name}, revision: 2}),
+ })));
+ assert.deepEqual(writes.map(response => response.status).sort(), [200, 409]);
+ const winner = writes.findIndex(response => response.status === 200);
+ assert.equal((await writes[winner].json()).revision, 3);
+ const afterConflict = await call(owner, project, 200);
+ assert.equal(afterConflict.revision, 3);
+ assert.equal(afterConflict.data.name, concurrentNames[winner]);
  const {members} = await call(owner, project + '/sharing', 200);
  const member = members.find(row => row.email === 'editor@example.test');
  await call(owner, project + '/members/' + member.id, 200, 'DELETE');
  await call(editor, project, 404);
- await call(editor, project, 404, 'PUT', {data: changes, revision: 2});
+ await call(editor, project, 404, 'PUT', {data: changes, revision: 3});
+ const sameSession = viewer.fork();
+ await call(sameSession, project, 200);
  await call(viewer, '/auth/logout', 200, 'POST');
  await call(viewer, project, 401);
+ await call(sameSession, project, 401);
+});
+
+test('大きなJSONの復元と、保存できない形式・容量の拒否', async () => {
+ const owner = await login('owner');
+ const project = template('linear');
+ project.artifacts[0].body = '📄'.repeat(21 * 1024 * 1024 / 4);
+ // Use an otherwise valid backup above the previous 20 MiB file limit.
+ const saved = await call(owner, '/api/projects', 201, 'POST', {data: project});
+ const backup = JSON.stringify(saved.data);
+ assert.ok(Buffer.byteLength(backup) > 20 * 1024 * 1024);
+ assert.ok(Buffer.byteLength(backup) <= maxProjectJsonBytes);
+ const imported = await call(owner, '/api/projects', 201, 'POST', {data: JSON.parse(backup)});
+ assert.notEqual(imported.id, saved.id);
+ assert.equal(imported.data.artifacts[0].body, project.artifacts[0].body);
+ assert.deepEqual(imported.data.phases, saved.data.phases);
+
+ const before = await call(owner, '/api/workspace', 200);
+ project.artifacts[0].body = '文書から取り込んだ文字\u0000';
+ await call(owner, '/api/projects', 400, 'POST', {data: project});
+ const path = '/api/projects/' + imported.id;
+ await call(owner, path, 400, 'PUT', {data: project, revision: 1});
+ project.artifacts[0].body = '';
+ const bytes = Buffer.byteLength(JSON.stringify({...project, updatedAt: imported.data.updatedAt}));
+ project.artifacts[0].body = 'x'.repeat(maxProjectJsonBytes - bytes + 1);
+ await call(owner, '/api/projects', 413, 'POST', {data: project});
+ assert.deepEqual((await call(owner, '/api/workspace', 200)).projects, before.projects);
+ assert.equal((await call(owner, path, 200)).revision, 1);
 });

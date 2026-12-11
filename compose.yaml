@@ -47,6 +47,7 @@ services:
     environment:
       KC_HOSTNAME: http://127.0.0.1:${WORKBENCH_IDENTITY_PORT:-4189}
       KC_HEALTH_ENABLED: "true"
+      JAVA_OPTS_KC_HEAP: "-Xms128m -Xmx512m"
       WORKBENCH_REDIRECT_URI: http://127.0.0.1:${WORKBENCH_PORT:-4173}/auth/callback
       WORKBENCH_DEV_PASSWORD: ${WORKBENCH_DEV_PASSWORD:?Set WORKBENCH_DEV_PASSWORD in .env}
     volumes:

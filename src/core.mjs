@@ -1,4 +1,5 @@
 export const VERSION = 1;
+export const maxProjectJsonBytes = 24 * 1024 * 1024;
 export const uid = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 export const statuses = ['未着手','進行中','レビュー待ち','完了'];
 export const artifactStatuses = ['下書き','レビュー待ち','承認済'];

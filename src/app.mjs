@@ -1,10 +1,17 @@
-import {uid,statuses,artifactStatuses,template,moveItem,moveItemBefore,validate,removePhase,removeTask,removeArtifact,phaseState,phaseFlow,warnings,safeUrl,dateOffset,testLevels,testStatuses,documentKinds,testSummary,generateDocument,documentGroups,reportDefs,projectFields,recordDefs,recordList,recordLabel,cardinalities,referenceUsers,removeRecord,documentsForPhase} from './core.mjs';
+import {uid,statuses,artifactStatuses,template,moveItem,moveItemBefore,validate,maxProjectJsonBytes,removePhase,removeTask,removeArtifact,phaseState,phaseFlow,warnings,safeUrl,dateOffset,testLevels,testStatuses,documentKinds,testSummary,generateDocument,documentGroups,reportDefs,projectFields,recordDefs,recordList,recordLabel,cardinalities,referenceUsers,removeRecord,documentsForPhase} from './core.mjs';
 const $=s=>document.querySelector(s), key='waterfall-workbench-v1';
 const sharedMode = $('meta[name="workbench-mode"]')?.content === 'shared';
 let workspace, activeProject, sharing, workspaceError, busy = false, submitting = false;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const E=esc;const menus=[['dashboard','▦','ホーム'],['process','◇','開発プロセス'],['tasks','☷','タスク・WBS'],['schedule','▤','スケジュール'],['artifacts','▧','成果物'],['data','▤','設計・管理データ'],['documents','▤','文書生成・テスト'],['quality','✓','品質・検証'],['settings','⚙','設定・連携']];
-let p,loadError='';try{const data=sharedMode?null:localStorage.getItem(key);p=data?validate(JSON.parse(data)):template(sharedMode?'blank':'v',!sharedMode)}catch(e){p=template('v',true);loadError='保存データを読み込めませんでした。JSONバックアップから復元してください。'}
+let p, savedData, loadError = '';
+try {
+ savedData = sharedMode ? null : localStorage.getItem(key);
+ p = savedData === null ? template(sharedMode ? 'blank' : 'v', !sharedMode) : validate(JSON.parse(savedData));
+} catch {
+ p = template('v', true);
+ loadError = '保存データを読み込めませんでした。JSONバックアップから復元してください。';
+}
 let page='dashboard',selected=p.phases[0]?.id,taskView='table',filter='',dialogSave=null,reportGroup='requirements',dataGroup='basic',recordKind='screens';
 const providers={'local':'アプリ内','google-drive':'Google Drive / Docs / Sheets','onedrive':'OneDrive / Microsoft 365','dropbox':'Dropbox','github':'GitHub','notion':'Notion','other':'その他の外部サービス'};
 const phaseName=id=>p.phases.find(x=>x.id===id)?.name??'—';const taskName=id=>p.tasks.find(x=>x.id===id)?.name??'—';const artifactName=id=>p.artifacts.find(x=>x.id===id)?.name??'—';
@@ -12,17 +19,34 @@ const btn=(label,action,id='',extra='')=>`<button class="btn ${extra}" data-acti
 const chip=s=>`<span class="chip ${['完了','承認済'].includes(s)?'done':s==='進行中'?'doing':s==='レビュー待ち'?'review':''}">${E(s)}</span>`;
 const empty=s=>`<div class="empty">${E(s)}</div>`;
 const head=(ey,title,desc,actions='')=>`<div class="page-head"><div><div class="eyebrow">${E(ey)}</div><h1>${E(title)}</h1><p class="muted">${E(desc)}</p></div><div class="actions">${actions}</div></div>`;
-function save(next, allowRecovery = false) {
+async function save(next, allowRecovery = false) {
+ if (busy) throw Error('保存中です。完了してから操作してください。');
  if (loadError && !allowRecovery) throw Error('保存データの読み込みに失敗しています。設定からJSONを復元するか、新規プロジェクトを作成してください。');
  const validated = {...validate(next), updatedAt: new Date().toISOString()};
- try {
-  localStorage.setItem(key, JSON.stringify(validated));
- } catch {
-  $('#saveState').textContent = '保存失敗';
-  throw Error('保存できませんでした。ブラウザの保存容量・設定を確認してください。');
+ const serialized = JSON.stringify(validated);
+ function write() {
+  let current;
+  try {
+   current = localStorage.getItem(key);
+   if (current === savedData) localStorage.setItem(key, serialized);
+  } catch {
+   throw Error('保存できませんでした。ブラウザの保存容量・設定を確認してください。');
+  }
+  if (current !== savedData) throw Error('別のタブで保存データが更新されました。ページを再読み込みしてから編集してください。');
+  savedData = serialized;
+  p = validated;
+  loadError = '';
  }
- p = validated;
- loadError = '';
+ busy = true;
+ try {
+  if (navigator.locks) await navigator.locks.request(key, write);
+  else write();
+ } catch (error) {
+  $('#saveState').textContent = '保存失敗';
+  throw error;
+ } finally {
+  busy = false;
+ }
  $('#saveState').textContent = 'ローカル保存済み';
  render();
 }
@@ -83,7 +107,10 @@ async function showWorkspace() {
 }
 
 async function openSharedProject(id) {
- const project = await api('/api/projects/' + id);
+ activateSharedProject(await api('/api/projects/' + id));
+}
+
+function activateSharedProject(project) {
  activeProject = project;
  p = project.data;
  selected = undefined;
@@ -93,8 +120,7 @@ async function openSharedProject(id) {
 }
 
 async function createSharedProject(data) {
- const {id} = await api('/api/projects', 'POST', {data});
- await openSharedProject(id);
+ activateSharedProject(await api('/api/projects', 'POST', {data}));
 }
 
 async function showSharing() {
@@ -425,7 +451,7 @@ $('#importFile').addEventListener('change', async event => {
  if (!file || submitting || busy) return;
  submitting = true;
  try {
-  if (file.size > 20 * 1024 * 1024) throw Error('20 MB以下のJSONを選んでください');
+  if (file.size > maxProjectJsonBytes) throw Error('24 MiB以下のJSONを選んでください');
   const data = validate(JSON.parse(await file.text()));
   if (sharedMode) await createSharedProject(data);
   else if (confirm('現在のプロジェクトを置き換えますか？')) {
@@ -453,7 +479,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-acti
  $('#phase-detail-title')?.focus();
  break;
 case 'phase-list':showPhaseList();break;
-case 'settings':go('settings');break;case 'edit-phase':phaseEdit(id);break;case 'delete-phase':if(confirm('工程と関連タスク・成果物を削除しますか？'))await persist(removePhase(p,id));break;case 'new-task':taskEdit('',id);break;case 'edit-task':taskEdit(id);break;case 'delete-task':if(confirm('タスクを削除しますか？'))await persist(removeTask(p,id));break;case 'new-artifact':artifactEdit('',id);break;case 'edit-artifact':artifactEdit(id);break;case 'delete-artifact':if(confirm('成果物を削除しますか？'))await persist(removeArtifact(p,id));break;case 'task-view':taskView=id;render();break;case 'close':$('#dialog').close();break;case 'export':download(filename(p.name)+'.json',JSON.stringify(p,null,2),'application/json');break;case 'export-md':{const x=p.artifacts.find(a=>a.id===id);if(x)download(filename(x.name)+'.md',x.body,'text/markdown');break}case 'import':$('#importFile').click();break;case 'rename':openDialog('プロジェクト名',inp('name','名称',p.name,'text',true),f=>persist({...p,name:f.get('name')}));break;case 'new-project':openDialog('新規プロジェクト',inp('name','プロジェクト名','新規プロジェクト','text',true)+select('type','プロセステンプレート',[['v','V字モデル'],['linear','標準ウォーターフォール'],['blank','空のプロセス']],'v')+(sharedMode?'':'<p class="notice">現在のデータは置き換わります。必要なら先にJSONを出力してください。</p>'),async f=>{const next=template(f.get('type'));next.name=f.get('name');if(sharedMode){await createSharedProject(next);return;}if(!confirm('現在のデータを置き換えますか？'))throw Error('作成を中止しました');await persist(next, true);go('dashboard')});break}}catch(err){alert(err.message)}});
+case 'settings':go('settings');break;case 'edit-phase':phaseEdit(id);break;case 'delete-phase':if(confirm('工程と関連タスク・成果物を削除しますか？'))await persist(removePhase(p,id));break;case 'new-task':taskEdit('',id);break;case 'edit-task':taskEdit(id);break;case 'delete-task':if(confirm('タスクを削除しますか？'))await persist(removeTask(p,id));break;case 'new-artifact':artifactEdit('',id);break;case 'edit-artifact':artifactEdit(id);break;case 'delete-artifact':if(confirm('成果物を削除しますか？'))await persist(removeArtifact(p,id));break;case 'task-view':taskView=id;render();break;case 'close':$('#dialog').close();break;case 'export':download(filename(p.name)+'.json',JSON.stringify(p),'application/json');break;case 'export-md':{const x=p.artifacts.find(a=>a.id===id);if(x)download(filename(x.name)+'.md',x.body,'text/markdown');break}case 'import':$('#importFile').click();break;case 'rename':openDialog('プロジェクト名',inp('name','名称',p.name,'text',true),f=>persist({...p,name:f.get('name')}));break;case 'new-project':openDialog('新規プロジェクト',inp('name','プロジェクト名','新規プロジェクト','text',true)+select('type','プロセステンプレート',[['v','V字モデル'],['linear','標準ウォーターフォール'],['blank','空のプロセス']],'v')+(sharedMode?'':'<p class="notice">現在のデータは置き換わります。必要なら先にJSONを出力してください。</p>'),async f=>{const next=template(f.get('type'));next.name=f.get('name');if(sharedMode){await createSharedProject(next);return;}if(!confirm('現在のデータを置き換えますか？'))throw Error('作成を中止しました');await persist(next, true);go('dashboard')});break}}catch(err){alert(err.message)}});
 async function handleWorkspaceAction(action, id) {
  switch (action) {
   case 'workspace': return showWorkspace();

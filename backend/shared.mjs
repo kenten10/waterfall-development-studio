@@ -1,11 +1,13 @@
 import {readFile} from 'node:fs/promises';
 import {Pool} from 'pg';
-import {validate} from '../src/core.mjs';
+import {maxProjectJsonBytes, validate} from '../src/core.mjs';
 import {makeAuth} from './oidc.mjs';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const roles = ['editor', 'viewer'];
-const maxBody = 22 * 1024 * 1024;
+// Allow space for the data wrapper and the revision in an update request.
+const maxBody = maxProjectJsonBytes + 1024;
+const unsupportedJsonbCharacter = /[\u0000\uD800-\uDFFF]/u;
 class RequestError extends Error {
  constructor(status, message) { super(message); this.status = status; }
 }
@@ -33,12 +35,22 @@ async function readJson(req) {
  reject(400, 'JSONの形式が不正です。');
 }
 function projectData(value) {
+ let serialized;
  try {
   const {version, name, phases, tasks, artifacts, features, testCases, projectInfo, records, testPlan} = validate(value);
-  return {version, name, phases, tasks, artifacts, features, testCases, projectInfo, records, testPlan, updatedAt: new Date().toISOString()};
- } catch {
+  const data = {version, name, phases, tasks, artifacts, features, testCases, projectInfo, records, testPlan, updatedAt: new Date().toISOString()};
+  serialized = JSON.stringify(data, (key, field) => {
+   if (unsupportedJsonbCharacter.test(key) || (typeof field === 'string' && unsupportedJsonbCharacter.test(field))) {
+    reject(400, 'プロジェクトデータに保存できない文字が含まれています。');
+   }
+   return field;
+  });
+ } catch (error) {
+  if (error instanceof RequestError) throw error;
   reject(400, 'プロジェクトデータの形式を確認してください。');
  }
+ if (Buffer.byteLength(serialized) > maxProjectJsonBytes) reject(413, 'プロジェクトデータは24 MiB以下にしてください。');
+ return serialized;
 }
 
 export async function createSharedApp(env) {
@@ -124,9 +136,9 @@ export async function createSharedApp(env) {
     const {data} = await readJson(req);
     const validated = projectData(data);
     const project = await transaction(async db => {
-     const {rows: [created]} = await db.query('INSERT INTO projects(data) VALUES ($1) RETURNING id', [validated]);
+     const {rows: [created]} = await db.query('INSERT INTO projects(data) VALUES ($1) RETURNING id,data,revision', [validated]);
      await db.query("INSERT INTO project_members(project_id,account_id,role) VALUES ($1,$2,'owner')", [created.id, account.id]);
-     return created;
+     return {...created, role: 'owner'};
     });
     return send(res, 201, project);
    }
