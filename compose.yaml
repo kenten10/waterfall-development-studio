@@ -43,6 +43,7 @@ services:
       retries: 12
   identity:
     image: quay.io/keycloak/keycloak:26.8.2
+    restart: "on-failure:3"
     command: ["start-dev", "--import-realm"]
     environment:
       KC_HOSTNAME: http://127.0.0.1:${WORKBENCH_IDENTITY_PORT:-4189}

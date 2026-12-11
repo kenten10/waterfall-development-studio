@@ -53,19 +53,26 @@ test('Web Locks対応時は同時に保存しても確定する書き込みは�
  const original = template();
  let stored = JSON.stringify(original);
  const storage = {getItem: () => stored, setItem: (_, value) => {stored = value;}};
- let pending = Promise.resolve();
+ const {promise, resolve} = Promise.withResolvers();
+ let pending = promise;
+ let requests = 0;
  const navigator = {locks: {request(name, write) {
   assert.equal(name, 'test');
+  requests++;
   const operation = pending.then(write);
   pending = operation.catch(() => {});
   return operation;
  }}};
  const first = tab(original, stored, storage, navigator);
  const second = tab(original, stored, storage, navigator);
- const results = await Promise.allSettled([
+ const resultsPromise = Promise.allSettled([
   first.save({...original, name: '先行保存'}),
   second.save({...original, name: '競合した保存'}),
  ]);
+ assert.equal(requests, 2);
+ assert.equal(JSON.parse(stored).name, original.name);
+ resolve();
+ const results = await resultsPromise;
  assert.equal(results[0].status, 'fulfilled');
  assert.match(results[1].reason?.message, /別のタブ/);
  assert.equal(JSON.parse(stored).name, '先行保存');

@@ -35,10 +35,11 @@ async function readJson(req) {
  reject(400, 'JSONの形式が不正です。');
 }
 function projectData(value) {
+ let data;
  let serialized;
  try {
   const {version, name, phases, tasks, artifacts, features, testCases, projectInfo, records, testPlan} = validate(value);
-  const data = {version, name, phases, tasks, artifacts, features, testCases, projectInfo, records, testPlan, updatedAt: new Date().toISOString()};
+  data = {version, name, phases, tasks, artifacts, features, testCases, projectInfo, records, testPlan, updatedAt: new Date().toISOString()};
   serialized = JSON.stringify(data, (key, field) => {
    if (unsupportedJsonbCharacter.test(key) || (typeof field === 'string' && unsupportedJsonbCharacter.test(field))) {
     reject(400, 'プロジェクトデータに保存できない文字が含まれています。');
@@ -50,7 +51,12 @@ function projectData(value) {
   reject(400, 'プロジェクトデータの形式を確認してください。');
  }
  if (Buffer.byteLength(serialized) > maxProjectJsonBytes) reject(413, 'プロジェクトデータは24 MiB以下にしてください。');
- return serialized;
+ return {data, serialized};
+}
+
+async function prepareProjectWrite(db, data) {
+ // Large JSONB writes can spend longer compressing data on a shared database.
+ if (Buffer.byteLength(data) > 1024 * 1024) await db.query("SET LOCAL statement_timeout = '15s'");
 }
 
 export async function createSharedApp(env) {
@@ -133,14 +139,15 @@ export async function createSharedApp(env) {
     return send(res, 200, {email: account.email, projects: projects.rows, invitations: invitations.rows});
    }
    if (url.pathname === '/api/projects' && req.method === 'POST') {
-    const {data} = await readJson(req);
-    const validated = projectData(data);
+    const body = await readJson(req);
+    const {data, serialized} = projectData(body.data);
     const project = await transaction(async db => {
-     const {rows: [created]} = await db.query('INSERT INTO projects(data) VALUES ($1) RETURNING id,data,revision', [validated]);
+     await prepareProjectWrite(db, serialized);
+     const {rows: [created]} = await db.query('INSERT INTO projects(data) VALUES ($1) RETURNING id,revision', [serialized]);
      await db.query("INSERT INTO project_members(project_id,account_id,role) VALUES ($1,$2,'owner')", [created.id, account.id]);
      return {...created, role: 'owner'};
     });
-    return send(res, 201, project);
+    return send(res, 201, {...project, data});
    }
 
    const [,api,resource,id,section,target,extra] = url.pathname.split('/');
@@ -157,17 +164,19 @@ export async function createSharedApp(env) {
     return send(res, 200, project);
    }
    if (section === undefined && req.method === 'PUT') {
-    const {data, revision} = await readJson(req);
+    const body = await readJson(req);
+    const {revision} = body;
     if (!Number.isSafeInteger(revision) || revision < 1 || revision > 2147483646) reject(400, '更新番号が不正です。');
-    const validated = projectData(data);
+    const {data, serialized} = projectData(body.data);
     const result = await authorizedWrite(id, account.id, ['owner', 'editor'], async db => {
+     await prepareProjectWrite(db, serialized);
      const {rows: [updated]} = await db.query(
-      'UPDATE projects SET data=$1, revision=revision+1 WHERE id=$2 AND revision=$3 RETURNING data,revision',
-      [validated, id, revision]);
+      'UPDATE projects SET data=$1, revision=revision+1 WHERE id=$2 AND revision=$3 RETURNING revision',
+      [serialized, id, revision]);
      if (!updated) reject(409, '他のユーザーが更新しました。プロジェクトを開き直してから再編集してください。');
      return updated;
     });
-    return send(res, 200, result);
+    return send(res, 200, {...result, data});
    }
    if (section === 'sharing' && target === undefined && req.method === 'GET') {
     const result = await authorizedWrite(id, account.id, ['owner'], async db => {
