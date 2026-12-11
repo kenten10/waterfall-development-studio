@@ -1,4 +1,15 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {template,validate,moveItem,moveItemBefore,cycle,removePhase,removeTask,removeArtifact,phaseState,phaseFlow,progress,safeUrl,warnings,dateOffset} from '../src/core.mjs';
+test('長い依存チェーンをスタックオーバーフローなしで検証する', () => {
+ const chain = Array.from({length: 20000}, (_, i) => ({id: String(i), depends: i ? [String(i - 1)] : []})).reverse();
+ assert.equal(cycle(chain), false);
+ chain.at(-1).depends = [chain[0].id];
+ assert.equal(cycle(chain), true);
+});
+test('過大なインポートを重い検証の前に拒否する', () => {
+ const p = template();
+ p.tasks = Array.from({length: 10001}, (_, i) => ({...p.tasks[0], id: `task-${i}`}));
+ assert.throws(() => validate(p), /10000件/);
+});
 test('全テンプレートが妥当でV字モデルは4組の検証関係を持つ',()=>{for(const type of ['v','linear','blank'])validate(template(type));const p=template('v');assert.equal(p.phases.flatMap(x=>x.verifies).length,4);assert.deepEqual(p.phases.find(x=>x.id==='p4').depends,['p1']);assert.deepEqual(p.phases.find(x=>x.id==='p5').depends,['p3']);});
 test('表示順変更は依存関係を破壊しない',()=>{const p=template();const after=moveItem(p.phases,'p1',1);assert.equal(after[2].id,'p1');assert.deepEqual(after[2].depends,['p0']);validate({...p,phases:after});});
 test('循環依存を拒否し検証関係は実行依存と独立',()=>{const p=template();p.phases[0].depends=['p1'];assert.throws(()=>validate(p),/循環/);assert.equal(cycle([{id:'a',depends:[]}]),false)});

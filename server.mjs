@@ -12,7 +12,18 @@ const files = new Map([
 const host = process.env.HOST || '127.0.0.1';
 const port = Number(process.env.PORT || 4173);
 
-createServer(async (req, res) => {
+const server = createServer({ requestTimeout: 10000, headersTimeout: 10000 }, async (req, res) => {
+  res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Cache-Control', 'no-cache');
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { Allow: 'GET, HEAD' });
+    res.end('Method not allowed');
+    return;
+  }
   let path;
   try {
     path = new URL(req.url, 'http://localhost').pathname;
@@ -36,9 +47,11 @@ createServer(async (req, res) => {
       'Content-Type': contentType,
       'X-Content-Type-Options': 'nosniff',
     });
-    res.end(content);
+    res.end(req.method === 'HEAD' ? undefined : content);
   } catch {
     res.writeHead(500);
     res.end('Read failed');
   }
-}).listen(port, host, () => console.log(`Listening on ${host}:${port}`));
+});
+server.maxRequestsPerSocket = 100;
+server.listen(port, host, () => console.log(`Listening on ${host}:${server.address().port}`));

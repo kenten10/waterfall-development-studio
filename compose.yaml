@@ -2,6 +2,12 @@ services:
   app:
     build: .
     init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
     ports:
       - "127.0.0.1:${WORKBENCH_PORT:-4173}:4173"
     healthcheck:

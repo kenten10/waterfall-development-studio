@@ -41,12 +41,32 @@ export function moveItemBefore(items, id, beforeId = null) {
  reordered.splice(to, 0, items[from]);
  return reordered;
 }
-export function cycle(items){const map=new Map(items.map(x=>[x.id,x.depends??[]])),visiting=new Set(),done=new Set();function visit(id){if(visiting.has(id))return true;if(done.has(id))return false;visiting.add(id);for(const d of map.get(id)??[])if(visit(d))return true;visiting.delete(id);done.add(id);return false}return items.some(x=>visit(x.id))}
+export function cycle(items) {
+ const pending = new Map(items.map(item => [item.id, item.depends?.length ?? 0]));
+ const dependents = new Map(items.map(item => [item.id, []]));
+ for (const item of items) {
+  for (const dependency of item.depends ?? []) dependents.get(dependency)?.push(item.id);
+ }
+ const ready = items.filter(item => pending.get(item.id) === 0).map(item => item.id);
+ for (let index = 0; index < ready.length; index++) {
+  for (const id of dependents.get(ready[index])) {
+   const count = pending.get(id) - 1;
+   pending.set(id, count);
+   if (count === 0) ready.push(id);
+  }
+ }
+ return ready.length !== items.length;
+}
 export const safeUrl = s => {try {const u=new URL(s);return ['https:','http:'].includes(u.protocol)?u.href:''}catch{return ''}};
 export function phaseState(p,id){const phase=p.phases.find(x=>x.id===id);if(!phase)return '未着手';const t=p.tasks.filter(x=>x.phaseId===id),a=p.artifacts.filter(x=>x.phaseId===id);if(t.length&&t.every(x=>x.status==='完了')&&a.every(x=>x.status==='承認済')&&(!phase.artifact||a.length))return '完了';return t.some(x=>x.status!=='未着手')||a.some(x=>x.status!=='下書き')?'進行中':'未着手'}
 export function validate(p){
  const fail=m=>{throw Error(m)};
  if(!p||p.version!==VERSION||typeof p.name!=='string'||!p.name.trim()||!Array.isArray(p.phases)||!Array.isArray(p.tasks)||!Array.isArray(p.artifacts))fail('プロジェクト形式が不正です');
+ const collections = [p.phases, p.tasks, p.artifacts, p.features ?? [], p.testCases ?? [], ...Object.values(p.records ?? {})];
+ if (p.phases.length > 500 || collections.reduce((sum, rows) => sum + (Array.isArray(rows) ? rows.length : 0), 0) > 10000) fail('工程は500件、全データは合計10000件以内にしてください');
+ const relationships = [...p.phases, ...p.tasks, ...p.artifacts].reduce((sum, row) => sum + ['depends', 'verifies', 'related'].reduce((count, key) => count + (Array.isArray(row?.[key]) ? row[key].length : 0), 0), 0);
+ if (relationships > 20000) fail('依存・検証・関連付けは合計20000件以内にしてください');
+ const taskById = new Map(p.tasks.map(task => [task?.id, task]));
  const fields=(x,keys)=>keys.every(k=>typeof x[k]==='string');
  const checkIds=arr=>{if(arr.some(x=>!x||typeof x.id!=='string'||!x.id)||new Set(arr.map(x=>x.id)).size!==arr.length)fail('IDが不正または重複しています');return new Set(arr.map(x=>x.id))};
  const ps=checkIds(p.phases),ts=checkIds(p.tasks),as=checkIds(p.artifacts);
@@ -54,7 +74,7 @@ export function validate(p){
  for(const x of p.phases)if(!fields(x,['name','why','how','artifact','outline','check'])||!x.name.trim()||!refs(x.depends,ps,x.id)||!refs(x.verifies,ps,x.id))fail('工程定義が不正です');
  const date=s=>s===''||(/^\d{4}-\d{2}-\d{2}$/.test(s)&&!isNaN(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s);
  for(const x of p.tasks)if(!fields(x,['name','phaseId','owner','status','start','end','notes'])||!x.name.trim()||!ps.has(x.phaseId)||!statuses.includes(x.status)||!date(x.start)||!date(x.end)||(x.start&&x.end&&x.start>x.end)||!refs(x.depends,ts,x.id))fail('タスク定義が不正です');
- for(const x of p.artifacts)if(!fields(x,['name','phaseId','taskId','status','body','provider','url'])||!x.name.trim()||!ps.has(x.phaseId)||(x.taskId&&(!ts.has(x.taskId)||p.tasks.find(t=>t.id===x.taskId).phaseId!==x.phaseId))||!artifactStatuses.includes(x.status)||!['local','google-drive','onedrive','dropbox','github','notion','other'].includes(x.provider)||(x.url&&!safeUrl(x.url))||!refs(x.related,as,x.id))fail('成果物定義が不正です');
+ for(const x of p.artifacts)if(!fields(x,['name','phaseId','taskId','status','body','provider','url'])||!x.name.trim()||!ps.has(x.phaseId)||(x.taskId&&(!ts.has(x.taskId)||taskById.get(x.taskId).phaseId!==x.phaseId))||!artifactStatuses.includes(x.status)||!['local','google-drive','onedrive','dropbox','github','notion','other'].includes(x.provider)||(x.url&&!safeUrl(x.url))||!refs(x.related,as,x.id))fail('成果物定義が不正です');
  if(cycle(p.phases)||cycle(p.tasks))fail('実行依存関係に循環があります');
  // Older v1 backups have no structured requirements or test records.
  p={...p,features:p.features===undefined?[]:p.features,testCases:p.testCases===undefined?[]:p.testCases,testPlan:p.testPlan===undefined?{environment:'',approach:'',criteria:''}:p.testPlan};
@@ -157,11 +177,21 @@ export function validateKnowledge(p){
  const normalizedRecords={...emptyRecords(),...records};
  for(const k of Object.keys(normalizedRecords))if(!Object.hasOwn(recordDefs,k))fail('未対応のデータ種別：'+k);
  const q={...p,projectInfo:normalizedInfo,records:normalizedRecords};
+ const referenceIds = new Map();
+ for (const definition of Object.values(recordDefs)) {
+  for (const [, , type] of definition.fields) {
+   if (type?.startsWith('@') && !referenceIds.has(type)) {
+    const rows = recordList(q, type.slice(1));
+    if (!Array.isArray(rows)) fail('参照先データの形式が不正です');
+    referenceIds.set(type, new Set(rows.map(row => row?.id)));
+   }
+  }
+ }
  for(const [k,d] of Object.entries(recordDefs)){
   const rows=q.records[k];if(!Array.isArray(rows))fail(d.name+'の形式が不正です');
   for(const r of rows){if(!r||['id','code','name'].some(f=>typeof r[f]!=='string'||!r[f].trim()))fail(d.name+'のID・名称が不正です');}
   if(new Set(rows.map(r=>r.id)).size!==rows.length||new Set(rows.map(r=>r.code)).size!==rows.length)fail(d.name+'のID・管理番号が重複しています');
-  for(const r of rows)for(const [f,l,t] of d.fields){if(typeof r[f]!=='string')fail(l+'の形式が不正です');if(t==='date'&&!dateValid(r[f]))fail(l+'の日付が不正です');if(t==='cardinality'&&!cardinalities.includes(r[f]))fail('多重度が不正です');if(t?.startsWith('@')&&((!r[f]&&requiredRefs[k]?.includes(f))||(r[f]&&!recordList(q,t.slice(1)).some(x=>x.id===r[f]))))fail(l+'の参照先が不正です');}
+  for(const r of rows)for(const [f,l,t] of d.fields){if(typeof r[f]!=='string')fail(l+'の形式が不正です');if(t==='date'&&!dateValid(r[f]))fail(l+'の日付が不正です');if(t==='cardinality'&&!cardinalities.includes(r[f]))fail('多重度が不正です');if(t?.startsWith('@')&&((!r[f]&&requiredRefs[k]?.includes(f))||(r[f]&&!referenceIds.get(t).has(r[f]))))fail(l+'の参照先が不正です');}
  }
  return q;
 }
