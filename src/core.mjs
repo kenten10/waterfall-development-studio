@@ -1,5 +1,22 @@
 export const VERSION = 1;
 export const maxProjectJsonBytes = 24 * 1024 * 1024;
+
+export function mergeDraftFields(base, draft, latest) {
+ const equal = (left, right) => {
+  if (!Array.isArray(left) || !Array.isArray(right)) return left === right;
+  if (left.length !== right.length) return false;
+  const values = new Set(right);
+  return left.every(value => values.has(value));
+ };
+ const values = new Map(latest);
+ const conflicts = new Set();
+ for (const [name, value] of draft) {
+  if (equal(value, base.get(name)) || equal(value, latest.get(name))) continue;
+  if (!latest.has(name) || !equal(base.get(name), latest.get(name))) conflicts.add(name);
+  else values.set(name, value);
+ }
+ return {values, conflicts};
+}
 export const uid = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 export const statuses = ['未着手','進行中','レビュー待ち','完了'];
 export const artifactStatuses = ['下書き','レビュー待ち','承認済'];

@@ -1,4 +1,4 @@
-import {uid,statuses,artifactStatuses,template,moveItem,moveItemBefore,validate,maxProjectJsonBytes,removePhase,removeTask,removeArtifact,phaseState,phaseFlow,warnings,safeUrl,dateOffset,testLevels,testStatuses,documentKinds,testSummary,generateDocument,documentGroups,reportDefs,projectFields,recordDefs,recordList,recordLabel,cardinalities,referenceUsers,removeRecord,documentsForPhase} from './core.mjs';
+import {uid,statuses,artifactStatuses,template,mergeDraftFields,moveItem,moveItemBefore,validate,maxProjectJsonBytes,removePhase,removeTask,removeArtifact,phaseState,phaseFlow,warnings,safeUrl,dateOffset,testLevels,testStatuses,documentKinds,testSummary,generateDocument,documentGroups,reportDefs,projectFields,recordDefs,recordList,recordLabel,cardinalities,referenceUsers,removeRecord,documentsForPhase} from './core.mjs';
 const $=s=>document.querySelector(s), key='waterfall-workbench-v1';
 const sharedMode = $('meta[name="workbench-mode"]')?.content === 'shared';
 let workspace, activeProject, sharing, workspaceError, busy = false, submitting = false;
@@ -65,7 +65,7 @@ async function api(path, method = 'GET', body) {
    activeProject = null;
    sharing = null;
    p = template('blank');
-   if ($('#dialog').open) $('#dialog').close();
+   if ($('#dialog').open && $('#dialogConflict').hidden) $('#dialog').close();
    render();
   }
   throw Object.assign(Error(result.error || 'サーバーへの接続に失敗しました。'), {status: res.status});
@@ -406,10 +406,20 @@ const inp=(name,label,val='',type='text',required=false)=>`<label>${E(label)}<in
 const area=(name,label,val='',cls='')=>`<label>${E(label)}<textarea name="${name}" class="${cls}">${E(val)}</textarea></label>`;
 const select=(name,label,options,val,multiple=false)=>`<label>${E(label)}<select name="${name}" ${multiple?'multiple':''}>${options.map(([k,v])=>`<option value="${E(k)}" ${(multiple?(val??[]).includes(k):val===k)?'selected':''}>${E(v)}</option>`).join('')}</select></label>`;
 const opts=arr=>arr.map(x=>[x.id,x.name]);const simple=arr=>arr.map(x=>[x,x]);
-function openDialog(title,body,fn){$('#dialogTitle').textContent=title;$('#dialogBody').innerHTML=body;$('#dialogError').textContent='';dialogSave=fn;$('#dialog').showModal()}
-function phaseEdit(id){const old=p.phases.find(x=>x.id===id),x=old??{id:uid(),name:'',why:'',how:'',artifact:'',outline:'',check:'',depends:[],verifies:[]},others=opts(p.phases.filter(y=>y.id!==x.id));openDialog(old?'工程を編集':'工程を追加',inp('name','工程名',x.name,'text',true)+area('why','目的',x.why)+area('how','手順・解説',x.how)+inp('artifact','標準成果物名',x.artifact)+area('outline','記載項目（／区切り）',x.outline)+area('check','完了条件',x.check)+select('depends','先行工程（複数選択可）',others,x.depends,true)+select('verifies','検証対象工程（複数選択可）',others,x.verifies,true),async f=>{const next={...x,...Object.fromEntries(f),depends:f.getAll('depends'),verifies:f.getAll('verifies')};selected=x.id;await persist({...p,phases:old?p.phases.map(y=>y.id===x.id?next:y):[...p.phases,next]})})}
-function taskEdit(id,phid){if(!p.phases.length)throw Error('先に工程を追加してください');const old=p.tasks.find(x=>x.id===id),x=old??{id:uid(),phaseId:phid||p.phases[0].id,name:'',owner:'',status:'未着手',start:'',end:'',notes:'',depends:[]};const phases=old&&p.artifacts.some(a=>a.taskId===x.id)?p.phases.filter(ph=>ph.id===x.phaseId):p.phases;openDialog(old?'タスクを編集':'タスクを追加',inp('name','タスク名',x.name,'text',true)+select('phaseId','工程',opts(phases),x.phaseId)+`<div class="form-grid">${inp('owner','担当者',x.owner)}${select('status','状態',simple(statuses),x.status)}${inp('start','開始日',x.start,'date')}${inp('end','終了日',x.end,'date')}</div>`+area('notes','メモ・作業手順',x.notes)+select('depends','先行タスク（複数選択可）',opts(p.tasks.filter(y=>y.id!==x.id)),x.depends,true),async f=>{const next={...x,...Object.fromEntries(f),depends:f.getAll('depends')};await persist({...p,tasks:old?p.tasks.map(y=>y.id===x.id?next:y):[...p.tasks,next]})})}
-function artifactEdit(id,phid){if(!p.phases.length)throw Error('先に工程を追加してください');const old=p.artifacts.find(a=>a.id===id),ph=p.phases.find(x=>x.id===(old?.phaseId||phid))??p.phases[0],x=old??{id:uid(),phaseId:ph.id,taskId:'',name:ph.artifact||'',status:'下書き',body:ph.outline?`# ${ph.artifact}\n\n${ph.outline.split('／').map(s=>`## ${s}\n\n`).join('\n')}`:'',provider:'local',url:'',related:[]};openDialog(old?'成果物を編集':'成果物を追加',`<p class="muted">工程：${E(ph.name)}</p>`+inp('name','成果物名',x.name,'text',true)+select('taskId','関連タスク',[['','なし'],...opts(p.tasks.filter(t=>t.phaseId===ph.id))],x.taskId)+select('status','承認状態',simple(artifactStatuses),x.status)+select('provider','保存先・参照先',Object.entries(providers),x.provider)+inp('url','外部URL（任意）',x.url,'url')+area('body','Markdown本文',x.body,'body')+select('related','関連成果物（複数選択可）',opts(p.artifacts.filter(a=>a.id!==x.id)),x.related,true),async f=>{const next={...x,...Object.fromEntries(f),related:f.getAll('related')};await persist({...p,artifacts:old?p.artifacts.map(a=>a.id===x.id?next:a):[...p.artifacts,next]})})}
+const editor = (title, body, save) => ({title, body, save});
+let dialogDraft;
+function openDialog(build) {
+ const {title, body, save} = build(p);
+ $('#dialogTitle').textContent = title;
+ $('#dialogBody').innerHTML = body;
+ $('#dialogError').textContent = '';
+ dialogSave = save;
+ dialogDraft = {build, base: draftValues(draftControls()), projectName: p.name, conflicts: new Map(), needsLatest: false};
+ $('#dialog').showModal();
+}
+function phaseEdit(p,id){const old=p.phases.find(x=>x.id===id),x=old??{id:uid(),name:'',why:'',how:'',artifact:'',outline:'',check:'',depends:[],verifies:[]},others=opts(p.phases.filter(y=>y.id!==x.id));if(id&&!old)throw Error('編集対象は最新版で削除されています。入力はJSONに退避できます。');return editor(old?'工程を編集':'工程を追加',inp('name','工程名',x.name,'text',true)+area('why','目的',x.why)+area('how','手順・解説',x.how)+inp('artifact','標準成果物名',x.artifact)+area('outline','記載項目（／区切り）',x.outline)+area('check','完了条件',x.check)+select('depends','先行工程（複数選択可）',others,x.depends,true)+select('verifies','検証対象工程（複数選択可）',others,x.verifies,true),async f=>{const next={...x,...Object.fromEntries(f),depends:f.getAll('depends'),verifies:f.getAll('verifies')};selected=x.id;await persist({...p,phases:old?p.phases.map(y=>y.id===x.id?next:y):[...p.phases,next]})})}
+function taskEdit(p,id,phid){if(!p.phases.length)throw Error('先に工程を追加してください');const old=p.tasks.find(x=>x.id===id),x=old??{id:uid(),phaseId:phid||p.phases[0].id,name:'',owner:'',status:'未着手',start:'',end:'',notes:'',depends:[]};const phases=old&&p.artifacts.some(a=>a.taskId===x.id)?p.phases.filter(ph=>ph.id===x.phaseId):p.phases;if(id&&!old)throw Error('編集対象は最新版で削除されています。入力はJSONに退避できます。');return editor(old?'タスクを編集':'タスクを追加',inp('name','タスク名',x.name,'text',true)+select('phaseId','工程',opts(phases),x.phaseId)+`<div class="form-grid">${inp('owner','担当者',x.owner)}${select('status','状態',simple(statuses),x.status)}${inp('start','開始日',x.start,'date')}${inp('end','終了日',x.end,'date')}</div>`+area('notes','メモ・作業手順',x.notes)+select('depends','先行タスク（複数選択可）',opts(p.tasks.filter(y=>y.id!==x.id)),x.depends,true),async f=>{const next={...x,...Object.fromEntries(f),depends:f.getAll('depends')};await persist({...p,tasks:old?p.tasks.map(y=>y.id===x.id?next:y):[...p.tasks,next]})})}
+function artifactEdit(p,id,phid){if(!p.phases.length)throw Error('先に工程を追加してください');const old=p.artifacts.find(a=>a.id===id),ph=p.phases.find(x=>x.id===(old?.phaseId||phid))??p.phases[0],x=old??{id:uid(),phaseId:ph.id,taskId:'',name:ph.artifact||'',status:'下書き',body:ph.outline?`# ${ph.artifact}\n\n${ph.outline.split('／').map(s=>`## ${s}\n\n`).join('\n')}`:'',provider:'local',url:'',related:[]};if(id&&!old)throw Error('編集対象は最新版で削除されています。入力はJSONに退避できます。');return editor(old?'成果物を編集':'成果物を追加',`<p class="muted">工程：${E(ph.name)}</p>`+inp('name','成果物名',x.name,'text',true)+select('taskId','関連タスク',[['','なし'],...opts(p.tasks.filter(t=>t.phaseId===ph.id))],x.taskId)+select('status','承認状態',simple(artifactStatuses),x.status)+select('provider','保存先・参照先',Object.entries(providers),x.provider)+inp('url','外部URL（任意）',x.url,'url')+area('body','Markdown本文',x.body,'body')+select('related','関連成果物（複数選択可）',opts(p.artifacts.filter(a=>a.id!==x.id)),x.related,true),async f=>{const next={...x,...Object.fromEntries(f),related:f.getAll('related')};await persist({...p,artifacts:old?p.artifacts.map(a=>a.id===x.id?next:a):[...p.artifacts,next]})})}
 
 const resetResult=t=>({...t,status:'未実施',actual:'',executedOn:'',defect:''});
 const nextCode=(items,prefix)=>{let n=1;while(items.some(x=>x.code===prefix+String(n).padStart(3,'0')))n++;return prefix+String(n).padStart(3,'0')};
@@ -426,17 +436,173 @@ function phaseDocumentPanel(ph){const kinds=documentsForPhase(ph);return kinds.l
 function openPhaseData(id){const ph=p.phases.find(x=>x.id===id),k=documentsForPhase(ph)[0],group=reportDefs[k]?.[1];if(group==='testing'){reportGroup='testing';go('documents');return}dataGroup=group||'planning';recordKind=Object.keys(recordDefs).find(k=>recordDefs[k].group===dataGroup)||'';go('data')}
 function assertUnreferenced(target,id){const refs=referenceUsers(p,target,id);if(refs.length)throw Error('先に関連付けを解除してください：'+refs.join('、'))}
 function dataPage(){const kinds=Object.entries(recordDefs).filter(([k,d])=>d.group===dataGroup);const d=recordDefs[recordKind];const rows=d?recordList(p,recordKind):[];return head('SHARED PROJECT DATA','設計・管理データ','一度登録した情報を複数の成果物で再利用します。',btn('文書生成','nav','documents','primary'))+`<section class="card"><div class="page-head"><div><h2>プロジェクト共通情報</h2><p class="muted">計画書・要件定義書・設計書・リリース計画書で共通利用。</p></div>${btn('共通情報を編集','project-info')}</div><div class="doc-grid">${projectFields.filter(([k])=>['purpose','scope','architecture','releaseDate'].includes(k)).map(([k,l])=>`<div class="doc-tile"><strong>${E(l)}</strong><p class="muted">${E(p.projectInfo[k]||'未設定（要確認）')}</p></div>`).join('')}</div></section><section class="card space"><h2>工程別の登録データ</h2><div class="category-tabs">${Object.entries(documentGroups).map(([k,v])=>btn(v,'data-group',k,dataGroup===k?'primary':'')).join('')}</div>${dataGroup==='requirements'||dataGroup==='testing'?`<p class="muted space">機能・受入条件、テストケース・実績は専用画面で管理します。 ${btn('機能・テストを管理','nav','documents')}</p>`:''}<div class="category-tabs space">${kinds.map(([k,v])=>btn(v.name+' ('+recordList(p,k).length+')','record-kind',k,recordKind===k?'primary':'')).join('')}</div>${d?`<div class="page-head space"><div><h2>${E(d.name)}一覧</h2><p class="muted">関連先はIDで保存され、名称を変更しても参照は維持されます。</p></div>${btn('＋ '+d.name,'new-record',recordKind,'primary')}</div>${rows.length?`<div class="table-wrap shared-table"><table><thead><tr><th>ID・名称</th>${d.fields.map(([,l])=>`<th>${E(l)}</th>`).join('')}<th>操作</th></tr></thead><tbody>${rows.map((r,i)=>`<tr><td><strong>${E(r.code+' '+r.name)}</strong></td>${d.fields.map(([f,,t])=>`<td>${E(t?.startsWith('@')?recordLabel(p,t.slice(1),r[f]):r[f]||'未設定')}</td>`).join('')}<td><div class="actions">${btn('編集','edit-record',r.id)}${btn('削除','delete-record',r.id,'danger')}${['business','release'].includes(recordKind)?btn('↑','record-up',r.id)+btn('↓','record-down',r.id):''}</div></td></tr>`).join('')}</tbody></table></div>`:empty('データがありません。登録してください。')}`:''}</section><section class="card space"><h2>この工程の成果物</h2><div class="doc-grid">${Object.entries(reportDefs).filter(([k,v])=>v[1]===dataGroup).map(([k,v])=>`<div class="doc-tile"><h3>${E(v[0])}</h3>${btn('自動生成','generate-document',k,'primary')} ${btn('MD出力','download-document',k)}</div>`).join('')}</div></section>`}
-function projectInfoEdit(){openDialog('プロジェクト共通情報',projectFields.map(([k,l,t])=>t==='date'?inp(k,l,p.projectInfo[k],'date'):area(k,l,p.projectInfo[k])).join(''),f=>persist({...p,projectInfo:{...p.projectInfo,...Object.fromEntries(f)}}))}
-function recordEdit(kind,id){const d=recordDefs[kind];if(!d)throw Error('データ種別が不正です');const rows=recordList(p,kind),old=rows.find(r=>r.id===id),x=old??{id:uid(),code:nextCode(rows,d.prefix),name:'',...Object.fromEntries(d.fields.map(([k,,t])=>[k,t==='cardinality'?cardinalities[0]:'']))};openDialog((old?'編集：':'登録：')+d.name,inp('code','管理番号',x.code,'text',true)+inp('name','名称',x.name,'text',true)+d.fields.map(([k,l,t])=>t?.startsWith('@')?select(k,l,[['','未設定'],...recordList(p,t.slice(1)).map(r=>[r.id,r.code+' '+r.name])],x[k]):t==='cardinality'?select(k,l,simple(cardinalities),x[k]):t==='date'?inp(k,l,x[k],'date'):area(k,l,x[k])).join(''),async f=>{const n={...x,...Object.fromEntries(f)};await persist({...p,records:{...p.records,[kind]:old?rows.map(r=>r.id===id?n:r):[...rows,n]}})})}
-function featureEdit(id){const old=p.features.find(x=>x.id===id),x=old??{id:uid(),code:nextCode(p.features,'F-'),name:'',actor:'',description:'',acceptance:'',priority:'中'};openDialog(old?'機能を編集':'機能を追加',inp('code','機能ID',x.code,'text',true)+inp('name','機能名',x.name,'text',true)+inp('actor','利用者',x.actor)+area('description','機能概要',x.description)+area('acceptance','受入条件',x.acceptance)+select('priority','優先度',simple(['高','中','低']),x.priority),async f=>{const n={...x,...Object.fromEntries(f)};const changed=old&&['name','actor','description','acceptance'].some(k=>old[k]!==n[k]);if(changed&&p.testCases.some(t=>t.featureId===id&&t.status!=='未実施')&&!confirm('仕様変更に伴い関連ケースの現在の実施結果を未実施に戻しますか？ 過去の文書は変更しません。'))throw Error('変更を中止しました');await persist({...p,features:old?p.features.map(y=>y.id===id?n:y):[...p.features,n],testCases:changed?p.testCases.map(t=>t.featureId===id?resetResult(t):t):p.testCases})})}
-function caseEdit(id){if(!p.features.length)throw Error('先に機能を登録してください');const old=p.testCases.find(t=>t.id===id),x=old??{id:uid(),code:nextCode(p.testCases,'TC-'),featureId:p.features[0].id,level:'システム',name:'',steps:'',expected:'',owner:'',status:'未実施',actual:'',executedOn:'',defect:''};openDialog(old?'テストケースを編集':'テストケースを追加',inp('code','ケースID',x.code,'text',true)+inp('name','名称',x.name,'text',true)+select('featureId','対象機能',p.features.map(f=>[f.id,f.code+' '+f.name]),x.featureId)+select('level','テストレベル',simple(testLevels),x.level)+area('steps','実施手順・入力データ',x.steps)+area('expected','期待結果（必須）',x.expected)+inp('owner','担当者',x.owner),async f=>{let n={...x,...Object.fromEntries(f)};if(old&&old.status!=='未実施'&&['featureId','level','name','steps','expected'].some(k=>old[k]!==n[k])){if(!confirm('ケース変更のため実施結果を未実施に戻しますか？'))throw Error('変更を中止しました');n=resetResult(n)}await persist({...p,testCases:old?p.testCases.map(t=>t.id===id?n:t):[...p.testCases,n]})})}
-function resultEdit(id){const t=p.testCases.find(x=>x.id===id);if(!t)throw Error('ケースがありません');openDialog('テスト結果を記録',`<p><strong>${E(t.code+' '+t.name)}</strong></p><p class="muted">手順：${E(t.steps)}<br>期待結果：${E(t.expected)}</p>`+select('status','判定',simple(testStatuses),t.status)+area('actual','実績・観察結果（実施時必須）',t.actual)+inp('executedOn','実施日（実施時必須）',t.executedOn||dateOffset(0),'date')+area('defect','不具合ID・残課題・備考',t.defect),async f=>{let n={...t,...Object.fromEntries(f)};if(n.status==='未実施')n=resetResult(n);await persist({...p,testCases:p.testCases.map(y=>y.id===id?n:y)})})}
-function planEdit(){openDialog('テスト計画の条件',area('environment','環境・テストデータ',p.testPlan.environment)+area('approach','実施方針・対象外',p.testPlan.approach)+area('criteria','終了条件・残存不具合の扱い',p.testPlan.criteria),f=>persist({...p,testPlan:Object.fromEntries(f)}))}
-function generateEdit(kind,phaseId=''){if(!p.phases.length)throw Error('成果物として保存するには先に工程を追加してください。MD出力は可能です。');const name=documentKinds[kind],body=generateDocument(p,kind),preferred=p.phases.find(ph=>ph.id===phaseId)??p.phases.find(ph=>ph.id===reportDefs[kind][2])??p.phases.find(ph=>ph.artifact===name)??p.phases[0];openDialog(name+'の自動生成',`<p class="muted">最新の登録データから生成しました。未入力は要確認と表示されます。新規下書きとして保存するか、既存のローカル下書きを明示的に更新できます。承認済みの文書は上書きしません。</p>`+select('phaseId','保存先工程',opts(p.phases),preferred.id)+select('replaceId','保存方法',[['','新規の下書きとして保存'],...p.artifacts.filter(a=>a.name===name&&a.status==='下書き'&&a.provider==='local'&&!a.url).map(a=>[a.id,'既存下書きを更新：'+phaseName(a.phaseId)+' / '+a.name])],'')+area('body','生成内容（Markdown・編集可能）',body,'body'),async f=>{const ph=p.phases.find(x=>x.id===f.get('phaseId')),old=p.artifacts.find(a=>a.id===f.get('replaceId'));if(old){if(old.phaseId!==ph.id)throw Error('更新する下書きと保存先工程を一致させてください');if(old.status!=='下書き'||old.provider!=='local'||old.url)throw Error('更新できるのはローカル下書きのみです');if(!confirm('既存の下書き本文を置き換えますか？'))throw Error('更新を中止しました');await persist({...p,artifacts:p.artifacts.map(a=>a.id===old.id?{...a,body:f.get('body')}:a)})}else await persist({...p,artifacts:[...p.artifacts,{id:uid(),phaseId:ph.id,taskId:'',name,status:'下書き',body:f.get('body'),provider:'local',url:'',related:[]}]});go('artifacts')})}
+function projectInfoEdit(p){return editor('プロジェクト共通情報',projectFields.map(([k,l,t])=>t==='date'?inp(k,l,p.projectInfo[k],'date'):area(k,l,p.projectInfo[k])).join(''),f=>persist({...p,projectInfo:{...p.projectInfo,...Object.fromEntries(f)}}))}
+function recordEdit(p,kind,id){const d=recordDefs[kind];if(!d)throw Error('データ種別が不正です');const rows=recordList(p,kind),old=rows.find(r=>r.id===id),x=old??{id:uid(),code:nextCode(rows,d.prefix),name:'',...Object.fromEntries(d.fields.map(([k,,t])=>[k,t==='cardinality'?cardinalities[0]:'']))};if(id&&!old)throw Error('編集対象は最新版で削除されています。入力はJSONに退避できます。');return editor((old?'編集：':'登録：')+d.name,inp('code','管理番号',x.code,'text',true)+inp('name','名称',x.name,'text',true)+d.fields.map(([k,l,t])=>t?.startsWith('@')?select(k,l,[['','未設定'],...recordList(p,t.slice(1)).map(r=>[r.id,r.code+' '+r.name])],x[k]):t==='cardinality'?select(k,l,simple(cardinalities),x[k]):t==='date'?inp(k,l,x[k],'date'):area(k,l,x[k])).join(''),async f=>{const n={...x,...Object.fromEntries(f)};await persist({...p,records:{...p.records,[kind]:old?rows.map(r=>r.id===id?n:r):[...rows,n]}})})}
+function featureEdit(p,id){const old=p.features.find(x=>x.id===id),x=old??{id:uid(),code:nextCode(p.features,'F-'),name:'',actor:'',description:'',acceptance:'',priority:'中'};if(id&&!old)throw Error('編集対象は最新版で削除されています。入力はJSONに退避できます。');return editor(old?'機能を編集':'機能を追加',inp('code','機能ID',x.code,'text',true)+inp('name','機能名',x.name,'text',true)+inp('actor','利用者',x.actor)+area('description','機能概要',x.description)+area('acceptance','受入条件',x.acceptance)+select('priority','優先度',simple(['高','中','低']),x.priority),async f=>{const n={...x,...Object.fromEntries(f)};const changed=old&&['name','actor','description','acceptance'].some(k=>old[k]!==n[k]);if(changed&&p.testCases.some(t=>t.featureId===id&&t.status!=='未実施')&&!confirm('仕様変更に伴い関連ケースの現在の実施結果を未実施に戻しますか？ 過去の文書は変更しません。'))throw Error('変更を中止しました');await persist({...p,features:old?p.features.map(y=>y.id===id?n:y):[...p.features,n],testCases:changed?p.testCases.map(t=>t.featureId===id?resetResult(t):t):p.testCases})})}
+function caseEdit(p,id){if(!p.features.length)throw Error('先に機能を登録してください');const old=p.testCases.find(t=>t.id===id),x=old??{id:uid(),code:nextCode(p.testCases,'TC-'),featureId:p.features[0].id,level:'システム',name:'',steps:'',expected:'',owner:'',status:'未実施',actual:'',executedOn:'',defect:''};if(id&&!old)throw Error('編集対象は最新版で削除されています。入力はJSONに退避できます。');return editor(old?'テストケースを編集':'テストケースを追加',inp('code','ケースID',x.code,'text',true)+inp('name','名称',x.name,'text',true)+select('featureId','対象機能',p.features.map(f=>[f.id,f.code+' '+f.name]),x.featureId)+select('level','テストレベル',simple(testLevels),x.level)+area('steps','実施手順・入力データ',x.steps)+area('expected','期待結果（必須）',x.expected)+inp('owner','担当者',x.owner),async f=>{let n={...x,...Object.fromEntries(f)};if(old&&old.status!=='未実施'&&['featureId','level','name','steps','expected'].some(k=>old[k]!==n[k])){if(!confirm('ケース変更のため実施結果を未実施に戻しますか？'))throw Error('変更を中止しました');n=resetResult(n)}await persist({...p,testCases:old?p.testCases.map(t=>t.id===id?n:t):[...p.testCases,n]})})}
+function resultEdit(p,id){const t=p.testCases.find(x=>x.id===id);if(!t)throw Error('ケースがありません');return editor('テスト結果を記録',`<p><strong>${E(t.code+' '+t.name)}</strong></p><p class="muted">手順：${E(t.steps)}<br>期待結果：${E(t.expected)}</p>`+select('status','判定',simple(testStatuses),t.status)+area('actual','実績・観察結果（実施時必須）',t.actual)+inp('executedOn','実施日（実施時必須）',t.executedOn||dateOffset(0),'date')+area('defect','不具合ID・残課題・備考',t.defect),async f=>{let n={...t,...Object.fromEntries(f)};if(n.status==='未実施')n=resetResult(n);await persist({...p,testCases:p.testCases.map(y=>y.id===id?n:y)})})}
+function planEdit(p){return editor('テスト計画の条件',area('environment','環境・テストデータ',p.testPlan.environment)+area('approach','実施方針・対象外',p.testPlan.approach)+area('criteria','終了条件・残存不具合の扱い',p.testPlan.criteria),f=>persist({...p,testPlan:Object.fromEntries(f)}))}
+function generateEdit(p,kind,phaseId=''){if(!p.phases.length)throw Error('成果物として保存するには先に工程を追加してください。MD出力は可能です。');const name=documentKinds[kind],body=generateDocument(p,kind),preferred=p.phases.find(ph=>ph.id===phaseId)??p.phases.find(ph=>ph.id===reportDefs[kind][2])??p.phases.find(ph=>ph.artifact===name)??p.phases[0];return editor(name+'の自動生成',`<p class="muted">最新の登録データから生成しました。未入力は要確認と表示されます。新規下書きとして保存するか、既存のローカル下書きを明示的に更新できます。承認済みの文書は上書きしません。</p>`+select('phaseId','保存先工程',opts(p.phases),preferred.id)+select('replaceId','保存方法',[['','新規の下書きとして保存'],...p.artifacts.filter(a=>a.name===name&&a.status==='下書き'&&a.provider==='local'&&!a.url).map(a=>[a.id,'既存下書きを更新：'+phaseName(a.phaseId)+' / '+a.name])],'')+area('body','生成内容（Markdown・編集可能）',body,'body'),async f=>{const ph=p.phases.find(x=>x.id===f.get('phaseId')),old=p.artifacts.find(a=>a.id===f.get('replaceId'));if(old){if(old.phaseId!==ph.id)throw Error('更新する下書きと保存先工程を一致させてください');if(old.status!=='下書き'||old.provider!=='local'||old.url)throw Error('更新できるのはローカル下書きのみです');if(!confirm('既存の下書き本文を置き換えますか？'))throw Error('更新を中止しました');await persist({...p,artifacts:p.artifacts.map(a=>a.id===old.id?{...a,body:f.get('body')}:a)})}else await persist({...p,artifacts:[...p.artifacts,{id:uid(),phaseId:ph.id,taskId:'',name,status:'下書き',body:f.get('body'),provider:'local',url:'',related:[]}]});go('artifacts')})}
 
 function download(name,data,type){const url=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 const filename=s=>s.replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').slice(0,80)||'project';
 const conflictPanel = $('#dialogConflict');
+const conflictChoices = $('#conflictChoices');
+
+function draftControls(root = $('#dialogBody')) {
+ return new Map([...root.querySelectorAll('input[name], textarea[name], select[name]')].map(control => [control.name, control]));
+}
+
+function draftValues(controls) {
+ return new Map([...controls].map(([name, control]) => [
+  name, control.multiple ? [...control.selectedOptions].map(option => option.value) : control.value,
+ ]));
+}
+
+function setDraftValue(control, value) {
+ if (!control.multiple) {
+  control.value = value;
+  return;
+ }
+ const values = new Set(value);
+ for (const option of control.options) option.selected = values.has(option.value);
+}
+
+function canUseDraftValue(control, value) {
+ if (!control) return false;
+ if (!control.options) return true;
+ const options = new Set([...control.options].filter(option => !option.disabled).map(option => option.value));
+ return (Array.isArray(value) ? value : [value]).every(item => options.has(item));
+}
+
+function draftPreview(control, value) {
+ if (value === undefined) return '';
+ if (!control?.options) return Array.isArray(value) ? value.join('\n') : value;
+ const labels = new Map([...control.options].map(option => [option.value, option.textContent]));
+ return (Array.isArray(value) ? value : [value]).map(item => labels.get(item) ?? item).join('\n');
+}
+
+function syncDraftActions() {
+ const waiting = dialogDraft?.needsLatest || dialogDraft?.conflicts.size;
+ $('#editor [type=submit]').disabled = submitting || Boolean(waiting);
+ $('#loadDialogLatest').hidden = !dialogDraft?.needsLatest;
+ $('#loadDialogLatest').disabled = submitting || !activeProject;
+}
+
+function addConflictChoice(name, oldControl, currentControl, mine, latest) {
+ const label = oldControl.closest('label')?.firstChild?.textContent.trim() || name;
+ const fieldset = document.createElement('fieldset');
+ fieldset.className = 'conflict-field';
+ const legend = document.createElement('legend');
+ legend.textContent = label;
+ fieldset.append(legend);
+ const columns = document.createElement('div');
+ columns.className = 'conflict-options';
+ const available = canUseDraftValue(currentControl, mine);
+ for (const {title, value, control, useMine} of [
+  {title: '自分の入力', value: mine, control: oldControl, useMine: true},
+  {title: '最新版', value: latest, control: currentControl, useMine: false},
+ ]) {
+  const side = document.createElement('div');
+  const heading = document.createElement('strong');
+  heading.textContent = title;
+  const preview = document.createElement('pre');
+  const content = draftPreview(control, value);
+  const truncated = content.length > 2400;
+  preview.textContent = (truncated ? content.slice(0, 2400) + '…' : content) || '（空欄）';
+  const choose = document.createElement('button');
+  choose.type = 'button';
+  choose.className = 'btn';
+  choose.textContent = title + 'を使う';
+  choose.disabled = useMine && !available;
+  choose.addEventListener('click', () => {
+   if (!dialogDraft.conflicts.has(name) || submitting) return;
+   if (currentControl) {
+    currentControl.disabled = false;
+    setDraftValue(currentControl, value);
+   }
+   dialogDraft.conflicts.delete(name);
+   fieldset.remove();
+   $('#dialogError').textContent = dialogDraft.conflicts.size
+    ? '変更が重なった項目ごとに、使う内容を選んでください。'
+    : '選んだ内容を入力欄に反映しました。確認してから保存してください。';
+   syncDraftActions();
+   (conflictChoices.querySelector('button:not(:disabled)') || currentControl || $('#editor [type=submit]')).focus();
+  });
+  side.append(heading, preview, choose);
+  if (truncated) {
+   const full = document.createElement('button');
+   full.type = 'button';
+   full.className = 'btn';
+   full.textContent = title + 'の全文を保存';
+   full.addEventListener('click', () => download(filename(label + '-' + title) + '.txt', content, 'text/plain'));
+   side.append(full);
+  }
+  if (useMine && !available) {
+   const reason = document.createElement('p');
+   reason.textContent = '最新版で選べない値が含まれています。必要なら入力をJSONに退避してください。';
+   side.append(reason);
+  }
+  columns.append(side);
+ }
+ fieldset.append(columns);
+ conflictChoices.append(fieldset);
+}
+
+$('#loadDialogLatest').addEventListener('click', async () => {
+ if (!dialogDraft?.needsLatest || !activeProject || submitting) return;
+ submitting = true;
+ syncDraftActions();
+ try {
+  const latest = await api('/api/projects/' + activeProject.id);
+  if (!['owner','editor'].includes(latest.role)) throw Error('編集権限が変更されました。入力はJSONに退避できます。');
+  const fresh = dialogDraft.build(latest.data);
+  const staged = document.createElement('template');
+  staged.innerHTML = fresh.body;
+  const oldControls = draftControls();
+  const draft = draftValues(oldControls);
+  const controls = draftControls(staged.content);
+  const base = draftValues(controls);
+  const {values, conflicts} = mergeDraftFields(dialogDraft.base, draft, base);
+  for (const [name, value] of values) {
+   const control = controls.get(name);
+   if (!canUseDraftValue(control, value)) {
+    // A relationship chosen in the draft may have been removed in the latest project.
+    if (value !== base.get(name)) conflicts.add(name);
+   } else {
+    setDraftValue(control, value);
+   }
+  }
+
+  activeProject = latest;
+  p = latest.data;
+  dialogSave = fresh.save;
+  dialogDraft.base = base;
+  dialogDraft.needsLatest = false;
+  $('#dialogTitle').textContent = fresh.title;
+  $('#dialogBody').replaceChildren(staged.content);
+  conflictChoices.replaceChildren();
+  for (const name of conflicts) {
+   const control = controls.get(name);
+   if (control) control.disabled = true;
+   dialogDraft.conflicts.set(name, draft.get(name));
+   addConflictChoice(name, oldControls.get(name), control, draft.get(name), base.get(name));
+  }
+  $('#dialogError').textContent = conflicts.size
+   ? '変更が重なった項目ごとに、使う内容を選んでください。'
+   : '最新版を読み込み、入力を引き継ぎました。確認してから保存してください。';
+  $('#saveState').textContent = '編集中';
+  render();
+ } catch (error) {
+  $('#dialogError').textContent = error.message;
+ } finally {
+  submitting = false;
+  syncDraftActions();
+ }
+ if (!dialogDraft.needsLatest) {
+  (conflictChoices.querySelector('button:not(:disabled)') || $('#editor [type=submit]')).focus();
+ }
+});
 
 function warnBeforeLosingDraft(event) {
  event.preventDefault();
@@ -452,44 +618,43 @@ $('#dialog').addEventListener('cancel', event => {
 });
 
 $('#dialog').addEventListener('close', () => {
+ dialogDraft = undefined;
  conflictPanel.hidden = true;
+ conflictChoices.replaceChildren();
  $('#dialogLatest').removeAttribute('href');
  window.removeEventListener('beforeunload', warnBeforeLosingDraft);
 });
 
 $('#downloadDialogDraft').addEventListener('click', () => {
  if (conflictPanel.hidden) return;
- const form = $('#editor');
- const values = new FormData(form);
- const fields = Object.fromEntries([...form.elements].filter(control => control.name).map(control => [
-  control.name, control.multiple ? values.getAll(control.name) : values.get(control.name),
- ]));
- const draft = {project: p.name, editor: $('#dialogTitle').textContent, fields};
- download(filename(p.name) + '-draft.json', JSON.stringify(draft, null, 2), 'application/json');
+ const fields = Object.fromEntries([...draftValues(draftControls()), ...dialogDraft.conflicts]);
+ const draft = {project: dialogDraft.projectName, editor: $('#dialogTitle').textContent, fields};
+ download(filename(draft.project) + '-draft.json', JSON.stringify(draft, null, 2), 'application/json');
 });
 
 $('#editor').addEventListener('submit', async event => {
  event.preventDefault();
- if (submitting) return;
+ if (submitting || dialogDraft?.needsLatest || dialogDraft?.conflicts.size) return;
  const form = event.currentTarget;
- const submit = form.querySelector('[type=submit]');
  submitting = true;
- if (submit) submit.disabled = true;
+ syncDraftActions();
  try {
   await dialogSave(new FormData(form));
   $('#dialog').close();
  } catch (error) {
   if (error.projectSaveConflict && activeProject && $('#dialog').open) {
-   $('#dialogError').textContent = '保存が競合しました。入力はこの画面に残っています。最新版を別タブで開き、変更を確認してください。';
+   dialogDraft.needsLatest = true;
+   $('#dialogError').textContent = '保存が競合しました。最新版を読み込み、入力と照合してください。';
    $('#dialogLatest').href = '/?project=' + encodeURIComponent(activeProject.id);
    conflictPanel.hidden = false;
    window.addEventListener('beforeunload', warnBeforeLosingDraft);
   } else {
+   if (error.status === 401 && !conflictPanel.hidden) dialogDraft.needsLatest = true;
    $('#dialogError').textContent = error.message;
   }
  } finally {
   submitting = false;
-  if (submit) submit.disabled = false;
+  syncDraftActions();
  }
 });
 $('#importFile').addEventListener('change', async event => {
@@ -519,13 +684,13 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-acti
   finally { busy = false; }
   return;
  }
- switch(a){case 'nav':go(id);break;case 'new-feature':case 'edit-feature':featureEdit(id);break;case 'delete-feature':if(p.testCases.some(t=>t.featureId===id))throw Error('関連テストケースを先に削除してください');assertUnreferenced('features',id);if(confirm('機能を削除しますか？'))await persist({...p,features:p.features.filter(f=>f.id!==id)});break;case 'new-case':case 'edit-case':caseEdit(id);break;case 'case-result':resultEdit(id);break;case 'delete-case':assertUnreferenced('testCases',id);if(confirm('テストケースと実施結果を削除しますか？'))await persist({...p,testCases:p.testCases.filter(t=>t.id!==id)});break;case 'edit-plan':planEdit();break;case 'generate-document':generateEdit(id);break;case 'phase-document':generateEdit(id,selected);break;case 'report-group':reportGroup=id;render();break;case 'data-group':dataGroup=id;recordKind=Object.keys(recordDefs).find(k=>recordDefs[k].group===id)||'';render();break;case 'record-kind':recordKind=id;render();break;case 'phase-data':openPhaseData(id);break;case 'project-info':projectInfoEdit();break;case 'new-record':recordEdit(id);break;case 'edit-record':recordEdit(recordKind,id);break;case 'delete-record':if(confirm('このデータを削除しますか？'))await persist(removeRecord(p,recordKind,id));break;case 'record-up':case 'record-down':await persist({...p,records:{...p.records,[recordKind]:moveItem(recordList(p,recordKind),id,a==='record-up'?-1:1)}});break;case 'download-document':download(filename(documentKinds[id])+'.md',generateDocument(p,id),'text/markdown');break;case 'phase':
+ switch(a){case 'nav':go(id);break;case 'new-feature':case 'edit-feature':openDialog(project=>featureEdit(project,id));break;case 'delete-feature':if(p.testCases.some(t=>t.featureId===id))throw Error('関連テストケースを先に削除してください');assertUnreferenced('features',id);if(confirm('機能を削除しますか？'))await persist({...p,features:p.features.filter(f=>f.id!==id)});break;case 'new-case':case 'edit-case':openDialog(project=>caseEdit(project,id));break;case 'case-result':openDialog(project=>resultEdit(project,id));break;case 'delete-case':assertUnreferenced('testCases',id);if(confirm('テストケースと実施結果を削除しますか？'))await persist({...p,testCases:p.testCases.filter(t=>t.id!==id)});break;case 'edit-plan':openDialog(project=>planEdit(project));break;case 'generate-document':openDialog(project=>generateEdit(project,id));break;case 'phase-document':openDialog(project=>generateEdit(project,id,selected));break;case 'report-group':reportGroup=id;render();break;case 'data-group':dataGroup=id;recordKind=Object.keys(recordDefs).find(k=>recordDefs[k].group===id)||'';render();break;case 'record-kind':recordKind=id;render();break;case 'phase-data':openPhaseData(id);break;case 'project-info':openDialog(project=>projectInfoEdit(project));break;case 'new-record':openDialog(project=>recordEdit(project,id));break;case 'edit-record':openDialog(project=>recordEdit(project,recordKind,id));break;case 'delete-record':if(confirm('このデータを削除しますか？'))await persist(removeRecord(p,recordKind,id));break;case 'record-up':case 'record-down':await persist({...p,records:{...p.records,[recordKind]:moveItem(recordList(p,recordKind),id,a==='record-up'?-1:1)}});break;case 'download-document':download(filename(documentKinds[id])+'.md',generateDocument(p,id),'text/markdown');break;case 'phase':
  selected = id;
  go('phaseDetail');
  $('#phase-detail-title')?.focus();
  break;
 case 'phase-list':showPhaseList();break;
-case 'settings':go('settings');break;case 'edit-phase':phaseEdit(id);break;case 'delete-phase':if(confirm('工程と関連タスク・成果物を削除しますか？'))await persist(removePhase(p,id));break;case 'new-task':taskEdit('',id);break;case 'edit-task':taskEdit(id);break;case 'delete-task':if(confirm('タスクを削除しますか？'))await persist(removeTask(p,id));break;case 'new-artifact':artifactEdit('',id);break;case 'edit-artifact':artifactEdit(id);break;case 'delete-artifact':if(confirm('成果物を削除しますか？'))await persist(removeArtifact(p,id));break;case 'task-view':taskView=id;render();break;case 'close':if(confirmDiscardDraft())$('#dialog').close();break;case 'export':download(filename(p.name)+'.json',JSON.stringify(p),'application/json');break;case 'export-md':{const x=p.artifacts.find(a=>a.id===id);if(x)download(filename(x.name)+'.md',x.body,'text/markdown');break}case 'import':$('#importFile').click();break;case 'rename':openDialog('プロジェクト名',inp('name','名称',p.name,'text',true),f=>persist({...p,name:f.get('name')}));break;case 'new-project':openDialog('新規プロジェクト',inp('name','プロジェクト名','新規プロジェクト','text',true)+select('type','プロセステンプレート',[['v','V字モデル'],['linear','標準ウォーターフォール'],['blank','空のプロセス']],'v')+(sharedMode?'':'<p class="notice">現在のデータは置き換わります。必要なら先にJSONを出力してください。</p>'),async f=>{const next=template(f.get('type'));next.name=f.get('name');if(sharedMode){await createSharedProject(next);return;}if(!confirm('現在のデータを置き換えますか？'))throw Error('作成を中止しました');await persist(next, true);go('dashboard')});break}}catch(err){alert(err.message)}});
+case 'settings':go('settings');break;case 'edit-phase':openDialog(project=>phaseEdit(project,id));break;case 'delete-phase':if(confirm('工程と関連タスク・成果物を削除しますか？'))await persist(removePhase(p,id));break;case 'new-task':openDialog(project=>taskEdit(project,'',id));break;case 'edit-task':openDialog(project=>taskEdit(project,id));break;case 'delete-task':if(confirm('タスクを削除しますか？'))await persist(removeTask(p,id));break;case 'new-artifact':openDialog(project=>artifactEdit(project,'',id));break;case 'edit-artifact':openDialog(project=>artifactEdit(project,id));break;case 'delete-artifact':if(confirm('成果物を削除しますか？'))await persist(removeArtifact(p,id));break;case 'task-view':taskView=id;render();break;case 'close':if(confirmDiscardDraft())$('#dialog').close();break;case 'export':download(filename(p.name)+'.json',JSON.stringify(p),'application/json');break;case 'export-md':{const x=p.artifacts.find(a=>a.id===id);if(x)download(filename(x.name)+'.md',x.body,'text/markdown');break}case 'import':$('#importFile').click();break;case 'rename':openDialog(project=>editor('プロジェクト名',inp('name','名称',project.name,'text',true),f=>persist({...project,name:f.get('name')})));break;case 'new-project':openDialog(()=>editor('新規プロジェクト',inp('name','プロジェクト名','新規プロジェクト','text',true)+select('type','プロセステンプレート',[['v','V字モデル'],['linear','標準ウォーターフォール'],['blank','空のプロセス']],'v')+(sharedMode?'':'<p class="notice">現在のデータは置き換わります。必要なら先にJSONを出力してください。</p>'),async f=>{const next=template(f.get('type'));next.name=f.get('name');if(sharedMode){await createSharedProject(next);return;}if(!confirm('現在のデータを置き換えますか？'))throw Error('作成を中止しました');await persist(next, true);go('dashboard')}));break}}catch(err){alert(err.message)}});
 async function handleWorkspaceAction(action, id) {
  switch (action) {
   case 'workspace': return showWorkspace();
@@ -543,13 +708,13 @@ async function handleWorkspaceAction(action, id) {
    p = template('blank');
    return go('workspace');
   case 'shared-invite':
-   return openDialog('メンバーを招待',
+   return openDialog(()=>editor('メンバーを招待',
     inp('email', 'メールアドレス', '', 'email', true)
     + select('role', '権限', [['editor', '編集者'], ['viewer', '閲覧者']], 'viewer'),
     async form => {
      await api('/api/projects/' + activeProject.id + '/invitations', 'POST', Object.fromEntries(form));
      await showSharing();
-    });
+    }));
   case 'shared-remove':
   case 'shared-revoke': {
    const resource = action === 'shared-remove' ? 'members' : 'invitations';
