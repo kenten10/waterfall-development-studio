@@ -1,6 +1,8 @@
 import {uid,statuses,artifactStatuses,template,mergeDraftFields,moveItem,moveItemBefore,validate,maxProjectJsonBytes,removePhase,removeTask,removeArtifact,phaseState,phaseFlow,warnings,safeUrl,dateOffset,testLevels,testStatuses,documentKinds,testSummary,generateDocument,documentGroups,reportDefs,projectFields,recordDefs,recordList,recordLabel,cardinalities,referenceUsers,removeRecord,documentsForPhase} from './core.mjs';
 import {conflictDraftSlot,forgetConflictDraftSlot,writeConflictDraft,readConflictDraft,deleteConflictDraft} from './draft.mjs';
+import {builtInProcessTemplates,copyProcessPhases,maxProcessTemplateName,processTemplateName,projectFromProcess} from './core.mjs';
 const $=s=>document.querySelector(s), key='waterfall-workbench-v1';
+const processTemplatesKey = 'wds-process-templates-v1';
 const sharedMode = $('meta[name="workbench-mode"]')?.content === 'shared';
 let workspace, activeProject, sharing, workspaceError, busy = false, submitting = false;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -139,6 +141,75 @@ async function createSharedProject(data) {
  activateSharedProject(await api('/api/projects', 'POST', {data}));
 }
 
+function readLocalProcessTemplates() {
+ const entries = JSON.parse(localStorage.getItem(processTemplatesKey) ?? '[]');
+ if (!Array.isArray(entries) || entries.some(item => !item || typeof item.id !== 'string'
+  || typeof item.name !== 'string' || !Array.isArray(item.phases))) throw Error('工程テンプレートを読み込めませんでした。');
+ return entries;
+}
+
+async function changeLocalProcessTemplates(change) {
+ function write() {
+  localStorage.setItem(processTemplatesKey, JSON.stringify(change(readLocalProcessTemplates())));
+ }
+ if (navigator.locks) await navigator.locks.request(processTemplatesKey, write);
+ else write();
+}
+
+function processTemplateSection(templates, action) {
+ const rows = templates.map(item => '<div class="list-row"><div><strong>' + E(item.name) + '</strong> '
+  + chip((item.phaseCount ?? item.phases.length) + '工程') + '</div>'
+  + btn('削除', action, item.id, 'danger') + '</div>').join('');
+ return '<section class="card space sharing-list"><h2>自分の工程テンプレート</h2>'
+  + '<p class="muted">「開発プロセス」の「テンプレートとして保存」から作成できます。</p>'
+  + (rows || empty('保存した工程テンプレートはありません。')) + '</section>';
+}
+
+function localProcessTemplateSection() {
+ try { return processTemplateSection(readLocalProcessTemplates(), 'delete-process-template'); }
+ catch { return '<section class="card"><h2>自分の工程テンプレート</h2><p class="notice">工程テンプレートを読み込めませんでした。</p></section>'; }
+}
+
+async function openNewProjectDialog() {
+ const personal = sharedMode ? (await api('/api/workspace')).processTemplates : readLocalProcessTemplates();
+ const options = [['', 'テンプレートなし（工程0件）'], ...builtInProcessTemplates,
+  ...personal.map(item => [item.id, '自分のテンプレート：' + item.name])];
+ openDialog(()=>editor('新規プロジェクト',
+  inp('name','プロジェクト名','新規プロジェクト','text',true)
+  + select('template','工程テンプレート（任意）',options,'')
+  + (sharedMode?'':'<p class="notice">現在のデータは置き換わります。必要なら先にJSONを出力してください。</p>'),
+  async form => {
+   const name = form.get('name');
+   const choice = form.get('template');
+   if (sharedMode) {
+    activateSharedProject(await api('/api/projects','POST',{name,templateId: choice || null}));
+    return;
+   }
+   const saved = choice && readLocalProcessTemplates().find(item => item.id === choice);
+   if (choice && !saved && !builtInProcessTemplates.some(([id]) => id === choice)) {
+    throw Error('工程テンプレートが見つかりません。選び直してください。');
+   }
+   if (!confirm('現在のデータを置き換えますか？')) throw Error('作成を中止しました');
+   await persist(projectFromProcess(name, saved?.phases ?? (choice || null)), true);
+   go('dashboard');
+  }));
+}
+
+function openSaveProcessTemplateDialog() {
+ if (!mayEdit() || !p.phases.length) return;
+ const form = '<label>テンプレート名<input name="name" type="text" required maxlength="' + maxProcessTemplateName + '"></label>'
+  + '<p class="muted">工程の順序、ガイド、依存関係と検証関係を保存します。新規プロジェクトの作成時に選べます。</p>';
+ openDialog(()=>editor('工程テンプレートを保存',form, async input => {
+  const name = processTemplateName(input.get('name'));
+  if (sharedMode) await api('/api/process-templates','POST',{name,projectId: activeProject.id});
+  else await changeLocalProcessTemplates(entries => {
+   if (entries.some(item => item.name === name)) throw Error('同じ名前の工程テンプレートがすでにあります。');
+   return [...entries,{id:uid(),name,phases:copyProcessPhases(p.phases)}];
+  });
+  $('#saveState').textContent = '工程テンプレートを保存しました';
+ }));
+}
+
 async function showSharing() {
  sharing = await api('/api/projects/' + activeProject.id + '/sharing');
  go('sharing');
@@ -146,12 +217,13 @@ async function showSharing() {
 
 function workspacePage() {
  if (workspaceError) return '<section class="card"><h1>プロジェクト</h1><p class="notice">' + E(workspaceError) + '</p>' + btn('再試行', 'workspace') + '</section>';
- if (!workspace) return '<section class="card"><h1>Waterfall Workbench</h1><p>ログインしてプロジェクトを開きます。</p><a class="btn primary" href="/auth/login">ログイン</a></section>';
+ if (!workspace) return '<section class="card"><h1>WD Studio</h1><p>ログインしてプロジェクトを開きます。</p><a class="btn primary" href="/auth/login">ログイン</a></section>';
  const projects = workspace.projects.map(item => '<div class="list-row"><div><strong>' + E(item.name) + '</strong> ' + chip(roleName(item.role)) + '</div>' + btn('開く', 'shared-open', item.id) + '</div>').join('');
  const invitations = workspace.invitations.map(item => '<div class="list-row"><div>' + E(item.name) + ' ' + chip(roleName(item.role)) + '</div>' + btn('招待を承認', 'shared-accept', item.id) + '</div>').join('');
  return head('', 'プロジェクト', workspace.email, btn('新規プロジェクト', 'new-project', '', 'primary') + btn('JSONから作成', 'import') + btn('ログアウト', 'shared-logout'))
   + '<section class="card"><h2>プロジェクト一覧</h2>' + (projects || empty('プロジェクトがありません。')) + '</section>'
-  + '<section class="card space"><h2>届いた招待</h2>' + (invitations || empty('現在、有効な招待はありません。')) + '</section>';
+  + '<section class="card space"><h2>届いた招待</h2>' + (invitations || empty('現在、有効な招待はありません。')) + '</section>'
+  + processTemplateSection(workspace.processTemplates, 'shared-template-remove');
 }
 
 function sharingPage() {
@@ -234,7 +306,9 @@ function dashboard() {
 }
 function processPage() {
  const canReorder = mayEdit() && p.phases.length > 1;
- return head('PROCESS DESIGN', '開発プロセス', '工程の目的や手順を確認し、プロジェクトに合わせて工程を編集します。', btn('＋ 工程', 'edit-phase', '', 'primary')) + `
+ const actions = btn('＋ 工程', 'edit-phase', '', 'primary')
+  + (mayEdit() && p.phases.length ? btn('テンプレートとして保存', 'save-process-template') : '');
+ return head('PROCESS DESIGN', '開発プロセス', '工程の目的や手順を確認し、プロジェクトに合わせて工程を編集します。', actions) + `
   <section class="card" aria-labelledby="phase-list-title">
    <h2 id="phase-list-title">工程一覧</h2>
    ${canReorder ? '<p id="phase-sort-help" class="muted">ハンドルをドラッグして並べ替えます。キーボードではハンドルにフォーカスして上下キーで移動できます。</p>' : ''}
@@ -412,7 +486,7 @@ const day=s=>Date.parse(s)/86400000;
 function schedule(){const ts=p.tasks.filter(t=>t.start&&t.end),sorted=[...ts].sort((a,b)=>a.start.localeCompare(b.start));const min=ts.length?Math.min(...ts.map(t=>day(t.start))):day(dateOffset(0)),max=ts.length?Math.max(...ts.map(t=>day(t.end)))+1:min+7,span=Math.max(7,max-min);const fmt=n=>new Date(n*86400000).toISOString().slice(0,10);return head('TIMELINE','スケジュール','日付付きのタスクをガントチャートで表示。バーを押すと編集できます。',btn('タスクを編集','nav','tasks','primary'))+`<section class="card"><h2>ガントチャート</h2>${ts.length?`<div class="table-wrap"><div class="gantt"><div class="muted">タスク / 担当</div><div class="date-axis">${[0,.25,.5,.75,1].map(f=>`<span>${fmt(min+Math.floor((span-1)*f))}</span>`).join('')}</div>${sorted.map(t=>`<div class="gantt-label">${E(t.name)}<div class="muted">${E(t.owner||'未割当')}</div></div><div class="timeline"><button class="period ${t.status==='完了'?'done':t.status==='レビュー待ち'?'review':''}" style="left:${100*(day(t.start)-min)/span}%;width:${100*(day(t.end)-day(t.start)+1)/span}%" data-action="edit-task" data-id="${E(t.id)}" aria-label="${E(t.name+' '+t.start+'〜'+t.end)}" title="${E(t.start+'〜'+t.end)}"></button></div>`).join('')}</div></div>`:empty('開始日・終了日を両方設定したタスクがありません')}<h2 class="space">未スケジュール (${p.tasks.length-ts.length})</h2>${p.tasks.filter(t=>!t.start||!t.end).map(t=>`<div class="list-row">${E(t.name)}${btn('日程設定','edit-task',t.id)}</div>`).join('')||empty('全タスクに日程が設定されています')}</section>`}
 function artifactsPage(){return head('DELIVERABLES','成果物','Markdownによる作成、外部ストレージへの参照リンク、承認状態を管理します。',btn('自動生成','nav','documents')+btn('＋ 成果物','new-artifact',selected||'','primary'))+`<div class="stack">${p.artifacts.map(a=>`<section class="card"><div class="page-head"><div><div class="eyebrow">${E(phaseName(a.phaseId))}</div><h2>${E(a.name)} ${chip(a.status)}</h2><p class="muted">${E(providers[a.provider])} · ${E(taskName(a.taskId))}</p></div><div class="actions">${btn('編集','edit-artifact',a.id)}${btn('MD出力','export-md',a.id)}${btn('削除','delete-artifact',a.id,'danger')}</div></div>${safeUrl(a.url)?`<p><a href="${E(safeUrl(a.url))}" target="_blank" rel="noopener noreferrer">外部成果物を開く</a></p>`:''}<div class="artifact-body">${E(a.body||'（本文なし）')}</div>${a.related.length?`<p class="muted space">関連成果物：${E(a.related.map(artifactName).join('、'))}</p>`:''}</section>`).join('')||empty('成果物がありません')}</div>`}
 function quality(){const pairs=p.phases.flatMap(ph=>ph.verifies.map(id=>[phaseName(id),ph.name]));return head('VERIFICATION','品質・検証','V字モデルの対応関係、成果物の承認状況、依存関係の警告を確認します。',btn('テスト管理・報告書','nav','documents','primary'))+`<div class="split"><section class="card"><h2>設計・テストの検証関係</h2><div class="vmodel">${pairs.map(([a,b])=>`<div class="vpair"><div class="vnode">${E(a)}</div><div class="vline">← 検証</div><div class="vnode">${E(b)}</div></div>`).join('')||empty('検証関係がありません')}</div><h2 class="space">依存関係の警告</h2>${warnings(p).map(w=>`<div class="notice">${E(w)}</div>`).join('')||empty('警告なし')}</section><section class="card"><h2>未承認の成果物</h2>${p.artifacts.filter(a=>a.status!=='承認済').map(a=>`<div class="list-row"><div>${E(a.name)}<div class="muted">${E(phaseName(a.phaseId))} ${chip(a.status)}</div></div>${btn('確認','edit-artifact',a.id)}</div>`).join('')||empty('未承認成果物なし')}<p class="muted space">承認状態は利用者が手動で設定します。権限管理・正式な承認履歴は未実装です。</p></section></div>`}
-function settings(){return head('WORKSPACE SETTINGS','設定・外部連携','保存先とJSONバックアップを管理できます。')+`<div class="stack"><section class="card"><h2>プロジェクト</h2><div class="setting-row"><div><strong>${E(p.name)}</strong><div class="muted">現在のワークスペース</div></div>${btn('名称変更','rename')}</div><div class="setting-row"><div><strong>新しいプロジェクト</strong><div class="muted">標準ウォーターフォール・V字モデル・空の定義から開始</div></div>${btn('作成','new-project','','primary')}</div><div class="setting-row"><div><strong>JSONバックアップ</strong><div class="muted">全工程・タスク・成果物を移行・復元</div></div><div class="actions">${btn('出力','export')}${btn('読み込み','import')}</div></div></section><section class="card"><h2>外部サービス参照</h2><p class="muted">現在はURLの登録・外部ファイルを開く機能のみ。OAuth、APIによるファイル作成・同期は未実装です。</p>${Object.entries(providers).filter(([k])=>k!=='local').map(([k,v])=>`<div class="setting-row"><strong>${E(v)}</strong><span class="chip">URL参照のみ</span></div>`).join('')}</section><section class="card"><h2>OSS情報</h2><p>Waterfall Workbench v0.1.4 / MIT License</p><p class="muted">個社の開発プロセスを編集・共有できる開発支援ツール。</p></section></div>`}
+function settings(){return head('WORKSPACE SETTINGS','設定・外部連携','保存先とJSONバックアップを管理できます。')+`<div class="stack"><section class="card"><h2>プロジェクト</h2><div class="setting-row"><div><strong>${E(p.name)}</strong><div class="muted">現在のワークスペース</div></div>${btn('名称変更','rename')}</div><div class="setting-row"><div><strong>新しいプロジェクト</strong><div class="muted">標準ウォーターフォール・V字モデル・空の定義から開始</div></div>${btn('作成','new-project','','primary')}</div><div class="setting-row"><div><strong>JSONバックアップ</strong><div class="muted">全工程・タスク・成果物を移行・復元</div></div><div class="actions">${btn('出力','export')}${btn('読み込み','import')}</div></div></section><section class="card"><h2>外部サービス参照</h2><p class="muted">現在はURLの登録・外部ファイルを開く機能のみ。OAuth、APIによるファイル作成・同期は未実装です。</p>${Object.entries(providers).filter(([k])=>k!=='local').map(([k,v])=>`<div class="setting-row"><strong>${E(v)}</strong><span class="chip">URL参照のみ</span></div>`).join('')}</section>${sharedMode?'':localProcessTemplateSection()}<section class="card"><h2>OSS情報</h2><p>WD Studio v0.1.4 / MIT License</p><p class="muted">Waterfall Development Studio（WDS）は、統合的ウォーターフォール開発ツールです。</p></section></div>`}
 const inp=(name,label,val='',type='text',required=false)=>`<label>${E(label)}<input name="${name}" type="${type}" value="${E(val)}" ${required?'required':''}></label>`;
 const area=(name,label,val='',cls='')=>`<label>${E(label)}<textarea name="${name}" class="${cls}">${E(val)}</textarea></label>`;
 const select=(name,label,options,val,multiple=false)=>`<label>${E(label)}<select name="${name}" ${multiple?'multiple':''}>${options.map(([k,v])=>`<option value="${E(k)}" ${(multiple?(val??[]).includes(k):val===k)?'selected':''}>${E(v)}</option>`).join('')}</select></label>`;
@@ -825,6 +899,18 @@ $('#importFile').addEventListener('change', async event => {
 });
 document.addEventListener('change',e=>{if(e.target.id==='filter'){filter=e.target.value;render()}});
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-action]');if(!b||busy||submitting)return;const a=b.dataset.action,id=b.dataset.id;try{
+ if (a === 'new-project' || a === 'save-process-template' || a === 'delete-process-template') {
+  busy = true;
+  try {
+   if (a === 'new-project') await openNewProjectDialog();
+   else if (a === 'save-process-template') openSaveProcessTemplateDialog();
+   else if (confirm('この工程テンプレートを削除しますか？')) {
+    await changeLocalProcessTemplates(entries => entries.filter(item => item.id !== id));
+    render();
+   }
+  } finally { busy = false; }
+  return;
+ }
  if (sharedMode && (a === 'workspace' || a.startsWith('shared-'))) {
   busy = true;
   try { await handleWorkspaceAction(a, id); }
@@ -837,12 +923,16 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-acti
  $('#phase-detail-title')?.focus();
  break;
 case 'phase-list':showPhaseList();break;
-case 'settings':go('settings');break;case 'edit-phase':openProjectEditor('phaseEdit',id);break;case 'delete-phase':if(confirm('工程と関連タスク・成果物を削除しますか？'))await persist(removePhase(p,id));break;case 'new-task':openProjectEditor('taskEdit','',id);break;case 'edit-task':openProjectEditor('taskEdit',id);break;case 'delete-task':if(confirm('タスクを削除しますか？'))await persist(removeTask(p,id));break;case 'new-artifact':openProjectEditor('artifactEdit','',id);break;case 'edit-artifact':openProjectEditor('artifactEdit',id);break;case 'delete-artifact':if(confirm('成果物を削除しますか？'))await persist(removeArtifact(p,id));break;case 'task-view':taskView=id;render();break;case 'close':if(confirmDiscardDraft())$('#dialog').close();break;case 'export':download(filename(p.name)+'.json',JSON.stringify(p),'application/json');break;case 'export-md':{const x=p.artifacts.find(a=>a.id===id);if(x)download(filename(x.name)+'.md',x.body,'text/markdown');break}case 'import':$('#importFile').click();break;case 'rename':openProjectEditor('rename');break;case 'new-project':openDialog(()=>editor('新規プロジェクト',inp('name','プロジェクト名','新規プロジェクト','text',true)+select('type','プロセステンプレート',[['v','V字モデル'],['linear','標準ウォーターフォール'],['blank','空のプロセス']],'v')+(sharedMode?'':'<p class="notice">現在のデータは置き換わります。必要なら先にJSONを出力してください。</p>'),async f=>{const next=template(f.get('type'));next.name=f.get('name');if(sharedMode){await createSharedProject(next);return;}if(!confirm('現在のデータを置き換えますか？'))throw Error('作成を中止しました');await persist(next, true);go('dashboard')}));break}}catch(err){alert(err.message)}});
+case 'settings':go('settings');break;case 'edit-phase':openProjectEditor('phaseEdit',id);break;case 'delete-phase':if(confirm('工程と関連タスク・成果物を削除しますか？'))await persist(removePhase(p,id));break;case 'new-task':openProjectEditor('taskEdit','',id);break;case 'edit-task':openProjectEditor('taskEdit',id);break;case 'delete-task':if(confirm('タスクを削除しますか？'))await persist(removeTask(p,id));break;case 'new-artifact':openProjectEditor('artifactEdit','',id);break;case 'edit-artifact':openProjectEditor('artifactEdit',id);break;case 'delete-artifact':if(confirm('成果物を削除しますか？'))await persist(removeArtifact(p,id));break;case 'task-view':taskView=id;render();break;case 'close':if(confirmDiscardDraft())$('#dialog').close();break;case 'export':download(filename(p.name)+'.json',JSON.stringify(p),'application/json');break;case 'export-md':{const x=p.artifacts.find(a=>a.id===id);if(x)download(filename(x.name)+'.md',x.body,'text/markdown');break}case 'import':$('#importFile').click();break;case 'rename':openProjectEditor('rename');break;}}catch(err){alert(err.message)}});
 async function handleWorkspaceAction(action, id) {
  switch (action) {
   case 'workspace': return showWorkspace();
   case 'shared-open': return openSharedProject(id);
   case 'shared-sharing': return showSharing();
+  case 'shared-template-remove':
+   if (!confirm('この工程テンプレートを削除しますか？')) return;
+   await api('/api/process-templates/' + id, 'DELETE');
+   return showWorkspace();
   case 'shared-accept': {
    const {id: projectId} = await api('/api/invitations/' + id + '/accept', 'POST');
    return openSharedProject(projectId);

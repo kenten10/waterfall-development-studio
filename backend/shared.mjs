@@ -1,6 +1,6 @@
 import {readFile} from 'node:fs/promises';
 import {Pool} from 'pg';
-import {maxProjectJsonBytes, validate} from '../src/core.mjs';
+import {builtInProcessTemplates, copyProcessPhases, maxProjectJsonBytes, processTemplateName, projectFromProcess, validate} from '../src/core.mjs';
 import {makeAuth} from './oidc.mjs';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -155,15 +155,51 @@ export async function createSharedApp(env) {
    const account = await auth.account(req);
    if (!account) reject(401, 'ログインしてください。');
    if (req.method === 'GET' && url.pathname === '/api/workspace') {
-    const [projects, invitations] = await Promise.all([
+    const [projects, invitations, templates] = await Promise.all([
      pool.query("SELECT p.id,p.data->>'name' AS name,m.role FROM projects p JOIN project_members m ON m.project_id=p.id WHERE m.account_id=$1 ORDER BY name,p.id", [account.id]),
      pool.query("SELECT i.id,p.data->>'name' AS name,i.role FROM invitations i JOIN projects p ON p.id=i.project_id WHERE i.email=$1 AND i.expires>now() ORDER BY i.expires", [account.email]),
+     pool.query('SELECT id,name,jsonb_array_length(phases) AS "phaseCount" FROM process_templates WHERE account_id=$1 ORDER BY name,id', [account.id]),
     ]);
-    return send(res, 200, {email: account.email, draftKey: account.draftKey, projects: projects.rows, invitations: invitations.rows});
+    return send(res, 200, {email: account.email, draftKey: account.draftKey, projects: projects.rows,
+     invitations: invitations.rows, processTemplates: templates.rows});
+   }
+   if (url.pathname === '/api/process-templates' && req.method === 'POST') {
+    const body = await readJson(req, 4096);
+    let name;
+    try { name = processTemplateName(body.name); }
+    catch (error) { reject(400, error.message); }
+    if (unsupportedJsonbCharacter.test(name) || typeof body.projectId !== 'string' || !uuid.test(body.projectId)) {
+     reject(400, 'テンプレート名とプロジェクトを確認してください。');
+    }
+    const {rows: [source]} = await pool.query(
+     "SELECT p.data->'phases' AS phases,m.role FROM projects p JOIN project_members m ON m.project_id=p.id WHERE p.id=$1 AND m.account_id=$2",
+     [body.projectId, account.id]);
+    if (!source) reject(404, 'プロジェクトが見つかりません。');
+    if (!writers.includes(source.role)) reject(403, 'この操作の権限がありません。');
+    if (!source.phases.length) reject(400, '工程を追加してからテンプレートとして保存してください。');
+    const phases = copyProcessPhases(source.phases);
+    const {rows: [saved]} = await pool.query(
+     'INSERT INTO process_templates(account_id,name,phases) VALUES ($1,$2,$3) ON CONFLICT (account_id,name) DO NOTHING RETURNING id,name',
+     [account.id, name, JSON.stringify(phases)]);
+    if (!saved) reject(409, '同じ名前の工程テンプレートがすでにあります。');
+    return send(res, 201, {...saved, phaseCount: phases.length});
    }
    if (url.pathname === '/api/projects' && req.method === 'POST') {
     const body = await readJson(req);
-    const {data, serialized, bytes} = projectData(body.data);
+    let input = body.data;
+    if (!Object.hasOwn(body, 'data')) {
+     const {name, templateId = null} = body;
+     let process = templateId;
+     if (templateId !== null && !builtInProcessTemplates.some(([id]) => id === templateId)) {
+      if (typeof templateId !== 'string' || !uuid.test(templateId)) reject(400, '工程テンプレートを確認してください。');
+      const {rows: [source]} = await pool.query(
+       'SELECT phases FROM process_templates WHERE id=$1 AND account_id=$2', [templateId, account.id]);
+      if (!source) reject(404, '工程テンプレートが見つかりません。');
+      process = source.phases;
+     }
+     input = projectFromProcess(name, process);
+    }
+    const {data, serialized, bytes} = projectData(input);
     const project = await transaction(async db => {
      if (bytes > 1024 * 1024) await allowProjectTransferTime(db);
      const {rows: [created]} = await db.query('INSERT INTO projects(data) VALUES ($1) RETURNING id,revision', [serialized]);
@@ -175,6 +211,11 @@ export async function createSharedApp(env) {
 
    const [,api,resource,id,section,target,extra] = url.pathname.split('/');
    if (api !== 'api' || !uuid.test(id ?? '') || extra !== undefined) reject(404, 'ページが見つかりません。');
+   if (resource === 'process-templates' && section === undefined && req.method === 'DELETE') {
+    const {rowCount} = await pool.query('DELETE FROM process_templates WHERE id=$1 AND account_id=$2', [id, account.id]);
+    if (!rowCount) reject(404, '工程テンプレートが見つかりません。');
+    return send(res, 200, {});
+   }
    if (resource === 'invitations' && section === 'accept' && target === undefined && req.method === 'POST') {
     return send(res, 200, await acceptInvitation(id, account));
    }

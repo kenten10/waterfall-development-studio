@@ -1,5 +1,24 @@
 export const VERSION = 1;
 export const maxProjectJsonBytes = 24 * 1024 * 1024;
+export const builtInProcessTemplates = [['v','V字モデル'],['linear','標準ウォーターフォール']];
+export const maxProcessTemplateName = 120;
+
+export function processTemplateName(value) {
+ const name = typeof value === 'string' ? value.trim() : '';
+ if (!name || name.length > maxProcessTemplateName) throw Error('テンプレート名を1〜120文字で入力してください。');
+ return name;
+}
+
+export function copyProcessPhases(phases) {
+ return phases.map(({id,name,why,how,artifact,outline,check,depends,verifies}) =>
+  ({id,name,why,how,artifact,outline,check,depends:[...depends],verifies:[...verifies]}));
+}
+
+export function projectFromProcess(name, process) {
+ const project = template(typeof process === 'string' ? process : 'blank');
+ if (Array.isArray(process)) project.phases = copyProcessPhases(process);
+ return {...project, name};
+}
 
 export function mergeDraftFields(base, draft, latest, pending = new Map(), decisions = new Map()) {
  const equal = (left, right) => {

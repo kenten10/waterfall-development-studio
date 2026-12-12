@@ -55,3 +55,10 @@ $$;
 CREATE INDEX IF NOT EXISTS invitation_by_email ON invitations(email);
 CREATE INDEX IF NOT EXISTS session_expiry ON sessions(expires);
 CREATE INDEX IF NOT EXISTS login_attempt_expiry ON login_attempts(expires);
+CREATE TABLE IF NOT EXISTS process_templates (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid NOT NULL REFERENCES accounts ON DELETE CASCADE,
+  name text NOT NULL,
+  phases jsonb NOT NULL,
+  UNIQUE (account_id, name)
+);

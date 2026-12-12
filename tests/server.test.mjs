@@ -26,7 +26,12 @@ test('HTTP配信は埋め込み・スクリプト・HTTPメソッドを制限す
   assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'none'/);
   assert.match(response.headers.get('content-security-policy'), /script-src 'self';/);
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
-  assert.ok((await response.text()).length);
+  const body = await response.text();
+  assert.ok(body.length);
+  if (path === '/' || path === '/index.html') {
+   assert.match(body, /<title>WD Studio<\/title>/);
+   assert.match(body, /class="logo" aria-hidden="true">WDS<\/span>/);
+  }
  }
  assert.equal(await (await fetch(base, {method: 'HEAD'})).text(), '');
  for (const path of ['/missing', '/LICENSE', '/.git/config', '/package.json']) {

@@ -234,3 +234,42 @@ test('大きなJSONの復元と、保存できない形式・容量の拒否', a
  assert.equal(reopened.data.name, names[winner]);
  assert.equal(reopened.data.artifacts[0].body, imported.data.artifacts[0].body);
 });
+
+test('作成者だけが自分の工程テンプレートを使え、未選択なら工程なしになる', async () => {
+ const [owner, editor, viewer, outsider] = await Promise.all(['owner', 'editor', 'viewer', 'outsider'].map(login));
+ const name = '工程テンプレート ' + crypto.randomUUID();
+ const blank = await call(owner, '/api/projects', 201, 'POST', {name: '未選択'});
+ assert.deepEqual(blank.data.phases, []);
+ assert.deepEqual(blank.data.artifacts, []);
+ const source = await call(owner, '/api/projects', 201, 'POST', {name: 'V字モデルから編集', templateId: 'v'});
+ assert.equal(source.data.phases.length, 12);
+ assert.equal(source.data.tasks.length, 12);
+ source.data.phases.reverse();
+ source.data.phases[0].why = '保存したテンプレートの工程ガイド';
+ await call(owner, '/api/projects/' + source.id, 200, 'PUT', {data: source.data, revision: 1});
+ const path = '/api/process-templates';
+ await call(owner, path, 400, 'POST', {name, projectId: blank.id});
+ await call(outsider, path, 404, 'POST', {name, projectId: source.id});
+ for (const [username, role, member] of [['editor','editor',editor], ['viewer','viewer',viewer]]) {
+  const invite = await call(owner, '/api/projects/' + source.id + '/invitations', 201, 'POST', {email: username + '@example.test', role});
+  await call(member, '/api/invitations/' + invite.id + '/accept', 200, 'POST');
+ }
+ await call(viewer, path, 403, 'POST', {name, projectId: source.id});
+ const saved = await call(editor, path, 201, 'POST', {name, projectId: source.id});
+ assert.equal(saved.phaseCount, 12);
+ await call(editor, path, 409, 'POST', {name, projectId: source.id});
+ const workspace = session => call(session, '/api/workspace', 200);
+ assert.ok((await workspace(editor)).processTemplates.some(item => item.id === saved.id));
+ assert.ok(!(await workspace(owner)).processTemplates.some(item => item.id === saved.id));
+ const newProject = {name: '工程を再利用', templateId: saved.id};
+ await call(owner, '/api/projects', 404, 'POST', newProject);
+ await call(owner, path + '/' + saved.id, 404, 'DELETE');
+ const created = await call(editor, '/api/projects', 201, 'POST', newProject);
+ assert.deepEqual(created.data.phases, source.data.phases);
+ assert.deepEqual(created.data.tasks, []);
+ assert.deepEqual(created.data.artifacts, []);
+ assert.deepEqual(created.data.features, []);
+ await call(editor, path + '/' + saved.id, 200, 'DELETE');
+ await call(editor, '/api/projects', 404, 'POST', newProject);
+ assert.deepEqual((await call(editor, '/api/projects/' + created.id, 200)).data, created.data);
+});

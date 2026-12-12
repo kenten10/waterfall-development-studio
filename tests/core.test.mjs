@@ -1,4 +1,28 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {template,validate,moveItem,moveItemBefore,cycle,removePhase,removeTask,removeArtifact,phaseState,phaseFlow,progress,safeUrl,warnings,dateOffset} from '../src/core.mjs';
+import {copyProcessPhases, projectFromProcess} from '../src/core.mjs';
+
+test('工程テンプレート未選択では空で開始し、保存済み工程は順序と関係をコピーする', () => {
+ const empty = validate(projectFromProcess('空のプロジェクト', null));
+ assert.deepEqual(empty.phases, []);
+ assert.deepEqual(empty.tasks, []);
+ assert.deepEqual(empty.artifacts, []);
+ assert.equal(validate(projectFromProcess('標準', 'linear')).phases.length, 11);
+
+ const source = template('v', true);
+ const reversed = source.phases.reverse();
+ reversed[0].projectOnly = '保存対象外';
+ const phases = copyProcessPhases(reversed);
+ const created = validate(projectFromProcess('テンプレートから作成', phases));
+ assert.deepEqual(created.phases, phases);
+ assert.deepEqual(created.phases.map(phase => phase.id), reversed.map(phase => phase.id));
+ assert.equal(Object.hasOwn(created.phases[0], 'projectOnly'), false);
+ assert.equal(created.phases.find(phase => phase.id === 'p7').verifies[0], 'p2');
+ assert.deepEqual(created.tasks, []);
+ assert.deepEqual(created.artifacts, []);
+ assert.deepEqual(created.features, []);
+ created.phases[0].depends.pop();
+ assert.equal(phases[0].depends.length, 1);
+});
 test('長い依存チェーンをスタックオーバーフローなしで検証する', () => {
  const chain = Array.from({length: 20000}, (_, i) => ({id: String(i), depends: i ? [String(i - 1)] : []})).reverse();
  assert.equal(cycle(chain), false);
