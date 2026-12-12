@@ -1,7 +1,7 @@
 export const VERSION = 1;
 export const maxProjectJsonBytes = 24 * 1024 * 1024;
 
-export function mergeDraftFields(base, draft, latest) {
+export function mergeDraftFields(base, draft, latest, pending = new Map(), decisions = new Map()) {
  const equal = (left, right) => {
   if (!Array.isArray(left) || !Array.isArray(right)) return left === right;
   if (left.length !== right.length) return false;
@@ -11,7 +11,12 @@ export function mergeDraftFields(base, draft, latest) {
  const values = new Map(latest);
  const conflicts = new Set();
  for (const [name, value] of draft) {
-  if (equal(value, base.get(name)) || equal(value, latest.get(name))) continue;
+  if (equal(value, latest.get(name))) continue;
+  if (pending.has(name) || (decisions.has(name) && !equal(base.get(name), latest.get(name)))) {
+   conflicts.add(name);
+   continue;
+  }
+  if (equal(value, base.get(name))) continue;
   if (!latest.has(name) || !equal(base.get(name), latest.get(name))) conflicts.add(name);
   else values.set(name, value);
  }

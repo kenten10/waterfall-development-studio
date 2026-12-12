@@ -30,3 +30,12 @@ test('最新版に対応する入力欄がなくなった場合は下書きを�
  assert.deepEqual([...merged.conflicts], ['note']);
  assert.ok(!merged.values.has('note'));
 });
+
+test('未選択の比較は再読み込み後も残り、使用を選んだ値が更新された場合は再確認する', () => {
+ const base = fields({name:'旧最新版の名称', notes:'旧最新版の本文', owner:'A'});
+ const draft = fields({name:'旧最新版の名称', notes:'自分の本文', owner:'B'});
+ const latest = fields({name:'新しい名称', notes:'旧最新版の本文', owner:'A'});
+ const merged = mergeDraftFields(base, draft, latest, new Map([['notes', {}]]), new Map([['name', 'latest']]));
+ assert.equal(merged.values.get('owner'), 'B');
+ assert.deepEqual([...merged.conflicts], ['name','notes']);
+});

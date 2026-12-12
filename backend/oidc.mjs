@@ -89,7 +89,7 @@ export function makeAuth(pool, origin, issuer, env) {
    const {rows: [account]} = await pool.query(
     'SELECT a.id,a.email FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=$1 AND s.expires>now()',
     [hash(token)]);
-   return account ?? null;
+   return account ? {...account, draftKey: hash('waterfall-conflict-draft-v1:' + token)} : null;
   },
   async logout(req, res) {
    const token = readCookie(req, sessionName);

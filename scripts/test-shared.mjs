@@ -63,9 +63,14 @@ async function call(session, path, status, method = 'GET', body, origin = base.o
 
 test('Composeの4ユーザーでOIDC、招待、プロジェクト隔離、書き込み競合と失効を検証', async () => {
  const anonymous = browser();
- await call(anonymous, '/api/workspace', 401);
+ assert.ok(!Object.hasOwn(await call(anonymous, '/api/workspace', 401), 'draftKey'));
  await call(anonymous, '/api/projects', 401, 'POST', {data: template('blank')});
  const [owner, editor, viewer, outsider] = await Promise.all(['owner', 'editor', 'viewer', 'outsider'].map(login));
+ const draftKeys = await Promise.all([owner, editor, viewer, outsider].map(async session =>
+  (await call(session, '/api/workspace', 200)).draftKey));
+ assert.ok(draftKeys.every(value => /^[a-f0-9]{64}$/.test(value)));
+ assert.equal(new Set(draftKeys).size, draftKeys.length);
+ assert.ok((await call(editor, '/api/workspace', 200)).draftKey === draftKeys[1]);
  const name = '共有テスト ' + crypto.randomUUID();
  const created = await call(owner, '/api/projects', 201, 'POST', {data: {...template('v'), name}});
  const {id} = created;

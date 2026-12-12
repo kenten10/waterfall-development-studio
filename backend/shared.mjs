@@ -154,7 +154,7 @@ export async function createSharedApp(env) {
      pool.query("SELECT p.id,p.data->>'name' AS name,m.role FROM projects p JOIN project_members m ON m.project_id=p.id WHERE m.account_id=$1 ORDER BY name,p.id", [account.id]),
      pool.query("SELECT i.id,p.data->>'name' AS name,i.role FROM invitations i JOIN projects p ON p.id=i.project_id WHERE i.email=$1 AND i.expires>now() ORDER BY i.expires", [account.email]),
     ]);
-    return send(res, 200, {email: account.email, projects: projects.rows, invitations: invitations.rows});
+    return send(res, 200, {email: account.email, draftKey: account.draftKey, projects: projects.rows, invitations: invitations.rows});
    }
    if (url.pathname === '/api/projects' && req.method === 'POST') {
     const body = await readJson(req);

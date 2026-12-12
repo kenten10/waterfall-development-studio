@@ -7,6 +7,7 @@ const files = new Map([
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
   ['/core.mjs', ['core.mjs', 'text/javascript; charset=utf-8']],
+  ['/draft.mjs', ['draft.mjs', 'text/javascript; charset=utf-8']],
 ]);
 
 const host = process.env.HOST || '127.0.0.1';
