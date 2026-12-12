@@ -133,6 +133,67 @@ test('Composeの4ユーザーでOIDC、招待、プロジェクト隔離、書�
  await call(sameSession, project, 401);
 });
 
+test('プロジェクト管理者の任命と解除、権限変更の範囲を検証', async () => {
+ const [owner, editor, viewer, outsider] = await Promise.all(['owner', 'editor', 'viewer', 'outsider'].map(login));
+ const {id, data} = await call(owner, '/api/projects', 201, 'POST', {data: template('blank')});
+ const project = '/api/projects/' + id;
+ const {id: otherId} = await call(outsider, '/api/projects', 201, 'POST', {data: template('blank')});
+ const other = '/api/projects/' + otherId;
+ const invite = (session, path, email, role, status = 201) =>
+  call(session, path + '/invitations', status, 'POST', {email, role});
+ const accept = (session, invitation) => call(session, '/api/invitations/' + invitation.id + '/accept', 200, 'POST');
+ await accept(editor, await invite(owner, project, 'editor@example.test', 'editor'));
+ await accept(editor, await invite(outsider, other, 'editor@example.test', 'viewer'));
+ const getSharing = session => call(session, project + '/sharing', 200);
+ const {members} = await getSharing(owner);
+ const memberPath = (list, email) => project + '/members/' + list.find(member => member.email === email).id;
+ const ownerPath = memberPath(members, 'owner@example.test');
+ const editorPath = memberPath(members, 'editor@example.test');
+ const changeRole = (session, path, status, role) => call(session, path, status, 'PATCH', {role});
+ await changeRole(editor, editorPath, 403, 'admin');
+ await changeRole(outsider, editorPath, 404, 'admin');
+ await changeRole(owner, editorPath, 400, 'owner');
+ await changeRole(owner, ownerPath, 404, 'viewer');
+ assert.equal((await changeRole(owner, editorPath, 200, 'admin')).role, 'admin');
+ assert.equal((await call(editor, project, 200)).role, 'admin');
+ await getSharing(editor);
+ await call(editor, other + '/sharing', 403);
+ await call(editor, project, 200, 'PUT', {data, revision: 1});
+
+ const adminInvite = await invite(owner, project, 'outsider@example.test', 'admin');
+ await invite(editor, project, 'outsider@example.test', 'viewer', 403);
+ await call(editor, project + '/invitations/' + adminInvite.id, 404, 'DELETE');
+ await accept(outsider, adminInvite);
+ const ordinaryInvite = await invite(editor, project, 'viewer@example.test', 'viewer');
+ await call(editor, project + '/invitations/' + ordinaryInvite.id, 200, 'DELETE');
+ await call(viewer, '/api/invitations/' + ordinaryInvite.id + '/accept', 404, 'POST');
+ await invite(editor, project, 'viewer@example.test', 'admin', 403);
+ await accept(viewer, await invite(editor, project, 'viewer@example.test', 'viewer'));
+ const {members: current} = await getSharing(editor);
+ const peerPath = memberPath(current, 'outsider@example.test');
+ const viewerPath = memberPath(current, 'viewer@example.test');
+ assert.equal((await call(outsider, project, 200)).role, 'admin');
+ for (const protectedPath of [ownerPath, editorPath, peerPath]) {
+  await changeRole(editor, protectedPath, 404, 'viewer');
+  await call(editor, protectedPath, 404, 'DELETE');
+ }
+ await changeRole(viewer, viewerPath, 403, 'editor');
+ await changeRole(editor, viewerPath, 403, 'admin');
+ await changeRole(editor, viewerPath, 200, 'editor');
+ const saved = await call(viewer, project, 200, 'PUT', {data, revision: 2});
+ assert.equal(saved.revision, 3);
+ await changeRole(editor, viewerPath, 200, 'viewer');
+ await call(viewer, project, 403, 'PUT', {data, revision: 3});
+ await call(editor, viewerPath, 200, 'DELETE');
+ await call(viewer, project, 404);
+
+ await changeRole(owner, editorPath, 200, 'viewer');
+ await call(editor, project + '/sharing', 403);
+ await call(editor, project, 403, 'PUT', {data, revision: 3});
+ assert.equal((await call(editor, project, 200)).role, 'viewer');
+ assert.equal((await call(owner, project, 200)).role, 'owner');
+});
+
 test('大きなJSONの復元と、保存できない形式・容量の拒否', async () => {
  const owner = await login('owner');
  const project = template('linear');

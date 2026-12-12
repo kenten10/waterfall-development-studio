@@ -52,8 +52,10 @@ async function save(next, allowRecovery = false) {
  render();
 }
 function go(next){page=next;filter='';render()}
-const mayEdit = () => !sharedMode || ['owner', 'editor'].includes(activeProject?.role);
-const roleName = role => ({owner: '所有者', editor: '編集者', viewer: '閲覧者'})[role];
+const mayManageSharing = () => ['owner', 'admin'].includes(activeProject?.role);
+const mayEdit = () => !sharedMode || mayManageSharing() || activeProject?.role === 'editor';
+const roleName = role => ({owner: '所有者', admin: '管理者', editor: '編集者', viewer: '閲覧者'})[role];
+const managedRoles = () => activeProject?.role === 'owner' ? ['admin', 'editor', 'viewer'] : ['editor', 'viewer'];
 
 async function api(path, method = 'GET', body) {
  const res = await fetch(path, {method, cache: 'no-store',
@@ -153,13 +155,15 @@ function workspacePage() {
 }
 
 function sharingPage() {
+ const allowed = managedRoles();
  const members = sharing.members.map(member => '<div class="list-row"><div>' + E(member.email) + ' ' + chip(roleName(member.role)) + '</div>'
-  + (member.role === 'owner' ? '' : btn('共有を解除', 'shared-remove', member.id, 'danger')) + '</div>').join('');
+  + (allowed.includes(member.role) ? '<div class="actions">' + btn('権限を変更', 'shared-role', member.id)
+   + btn('共有を解除', 'shared-remove', member.id, 'danger') + '</div>' : '') + '</div>').join('');
  const invitations = sharing.invitations.map(invitation => '<div class="list-row"><div>' + E(invitation.email) + ' ' + chip(roleName(invitation.role)) + '</div>'
-  + btn('招待を取り消す', 'shared-revoke', invitation.id) + '</div>').join('');
+  + (allowed.includes(invitation.role) ? btn('招待を取り消す', 'shared-revoke', invitation.id) : '') + '</div>').join('');
  return head('', 'プロジェクト共有', p.name, btn('招待する', 'shared-invite', '', 'primary'))
-  + '<section class="card"><h2>メンバー</h2>' + members + '</section>'
-  + '<section class="card space"><h2>承認待ちの招待</h2>' + (invitations || empty('現在、有効な招待はありません。')) + '</section>';
+  + '<section class="card sharing-list"><h2>メンバー</h2>' + members + '</section>'
+  + '<section class="card space sharing-list"><h2>承認待ちの招待</h2>' + (invitations || empty('現在、有効な招待はありません。')) + '</section>';
 }
 
 function render() {
@@ -182,7 +186,7 @@ function render() {
  $('#nav').innerHTML = menus.map(([id, ic, name]) => `<button data-action="nav" data-id="${id}" class="${activePage === id ? 'active' : ''}" ${activePage === id ? 'aria-current="page"' : ''}><span class="nav-icon" aria-hidden="true">${ic}</span>${name}</button>`).join('');
  if (sharedMode) {
   $('#nav').insertAdjacentHTML('beforeend', btn('プロジェクト一覧', 'workspace'));
-  if (activeProject.role === 'owner') $('#nav').insertAdjacentHTML('beforeend', btn('共有', 'shared-sharing'));
+  if (mayManageSharing()) $('#nav').insertAdjacentHTML('beforeend', btn('共有', 'shared-sharing'));
  }
  const pages = {dashboard, process: processPage, phaseDetail: phaseDetailPage, tasks: tasksPage, schedule, artifacts: artifactsPage, documents: documentsPage, data: dataPage, quality, settings, sharing: sharingPage};
  $('#main').innerHTML = pages[page]();
@@ -854,11 +858,21 @@ async function handleWorkspaceAction(action, id) {
   case 'shared-invite':
    return openDialog(()=>editor('メンバーを招待',
     inp('email', 'メールアドレス', '', 'email', true)
-    + select('role', '権限', [['editor', '編集者'], ['viewer', '閲覧者']], 'viewer'),
+    + select('role', '権限', managedRoles().map(role => [role, roleName(role)]), 'viewer'),
     async form => {
      await api('/api/projects/' + activeProject.id + '/invitations', 'POST', Object.fromEntries(form));
      await showSharing();
     }));
+  case 'shared-role': {
+   const member = sharing.members.find(item => item.id === id);
+   return openDialog(()=>editor('メンバーの権限を変更',
+    '<p>' + E(member.email) + '</p>'
+    + select('role', '権限', managedRoles().map(role => [role, roleName(role)]), member.role),
+    async form => {
+     await api('/api/projects/' + activeProject.id + '/members/' + id, 'PATCH', {role: form.get('role')});
+     await showSharing();
+    }));
+  }
   case 'shared-remove':
   case 'shared-revoke': {
    const resource = action === 'shared-remove' ? 'members' : 'invitations';

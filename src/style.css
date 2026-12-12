@@ -291,3 +291,12 @@
   grid-template-columns: 1fr;
  }
 }
+
+.sharing-list .list-row {
+ flex-wrap: wrap;
+ overflow-wrap: anywhere;
+}
+
+.sharing-list .list-row > div {
+ min-width: 0;
+}

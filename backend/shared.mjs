@@ -4,7 +4,11 @@ import {maxProjectJsonBytes, validate} from '../src/core.mjs';
 import {makeAuth} from './oidc.mjs';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const roles = ['editor', 'viewer'];
+const managers = ['owner', 'admin'];
+const writers = [...managers, 'editor'];
+const contributorRoles = ['editor', 'viewer'];
+const assignableRoles = ['admin', ...contributorRoles];
+const managedRoles = actorRole => actorRole === 'owner' ? assignableRoles : contributorRoles;
 // Allow space for the data wrapper and the revision in an update request.
 const maxBody = maxProjectJsonBytes + 1024;
 const unsupportedJsonbCharacter = /[\u0000\uD800-\uDFFF]/u;
@@ -17,14 +21,14 @@ function send(res, status, data) {
  res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8'});
  res.end(JSON.stringify(data));
 }
-async function readJson(req) {
+async function readJson(req, limit = maxBody) {
  if (req.headers['content-type']?.split(';')[0] !== 'application/json') reject(415, 'JSONを指定してください。');
  const chunks = [];
  let size = 0;
- if (Number(req.headers['content-length']) > maxBody) reject(413, 'データが大きすぎます。');
+ if (Number(req.headers['content-length']) > limit) reject(413, 'データが大きすぎます。');
  for await (const chunk of req.iterator({destroyOnReturn: false})) {
   size += chunk.length;
-  if (size > maxBody) reject(413, 'データが大きすぎます。');
+  if (size > limit) reject(413, 'データが大きすぎます。');
   chunks.push(chunk);
  }
  try {
@@ -91,6 +95,7 @@ export async function createSharedApp(env) {
    'SELECT role FROM project_members WHERE project_id=$1 AND account_id=$2', [project, account]);
   if (!member) reject(404, 'プロジェクトが見つかりません。');
   if (!allowed.includes(member.role)) reject(403, 'この操作の権限がありません。');
+  return member.role;
  }
 
  async function authorizedWrite(project, account, allowed, action, {failOnBusy = false} = {}) {
@@ -111,8 +116,8 @@ export async function createSharedApp(env) {
     throw error;
    }
    if (!locked) reject(404, 'プロジェクトが見つかりません。');
-   await requireProjectRole(db, project, account, allowed);
-   return action(db, locked.revision);
+   const actorRole = await requireProjectRole(db, project, account, allowed);
+   return action(db, locked.revision, actorRole);
   });
  }
 
@@ -188,7 +193,7 @@ export async function createSharedApp(env) {
     const body = await readJson(req);
     const {revision} = body;
     if (!Number.isSafeInteger(revision) || revision < 1 || revision > 2147483646) reject(400, '更新番号が不正です。');
-    const result = await authorizedWrite(id, account.id, ['owner', 'editor'], async (db, currentRevision) => {
+    const result = await authorizedWrite(id, account.id, writers, async (db, currentRevision) => {
      if (revision !== currentRevision) reject(409, revisionConflict);
      const {data, serialized, bytes} = projectData(body.data);
      if (bytes > 1024 * 1024) await allowProjectTransferTime(db);
@@ -201,7 +206,7 @@ export async function createSharedApp(env) {
     return send(res, 200, result);
    }
    if (section === 'sharing' && target === undefined && req.method === 'GET') {
-    const result = await authorizedWrite(id, account.id, ['owner'], async db => {
+    const result = await authorizedWrite(id, account.id, managers, async db => {
      const members = await db.query('SELECT a.id,a.email,m.role FROM project_members m JOIN accounts a ON a.id=m.account_id WHERE m.project_id=$1 ORDER BY a.email', [id]);
      const invitations = await db.query('SELECT id,email,role,expires FROM invitations WHERE project_id=$1 AND expires>now() ORDER BY email', [id]);
      return {members: members.rows, invitations: invitations.rows};
@@ -211,24 +216,43 @@ export async function createSharedApp(env) {
    if (section === 'invitations' && target === undefined && req.method === 'POST') {
     const {email, role} = await readJson(req);
     const address = typeof email === 'string' ? email.trim().toLowerCase() : '';
-    if (address.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) || !roles.includes(role)) reject(400, '招待先と権限を確認してください。');
-    const invitation = await authorizedWrite(id, account.id, ['owner'], async db => {
+    if (address.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) || !assignableRoles.includes(role)) reject(400, '招待先と権限を確認してください。');
+    const invitation = await authorizedWrite(id, account.id, managers, async (db, _revision, actorRole) => {
+     const allowed = managedRoles(actorRole);
+     if (!allowed.includes(role)) reject(403, 'この権限を付与できません。');
      const {rowCount} = await db.query(
       'SELECT 1 FROM project_members m JOIN accounts a ON a.id=m.account_id WHERE m.project_id=$1 AND a.email=$2', [id, address]);
      if (rowCount) reject(409, 'すでに共有されています。');
      const {rows: [result]} = await db.query(
-      "INSERT INTO invitations(project_id,email,role) VALUES ($1,$2,$3) ON CONFLICT (project_id,email) DO UPDATE SET id=gen_random_uuid(),role=excluded.role,expires=now()+interval '7 days' RETURNING id",
-      [id, address, role]);
+      `INSERT INTO invitations(project_id,email,role) VALUES ($1,$2,$3)
+       ON CONFLICT (project_id,email) DO UPDATE SET id=gen_random_uuid(),role=excluded.role,expires=now()+interval '7 days'
+       WHERE invitations.role=ANY($4::text[]) RETURNING id`,
+      [id, address, role, allowed]);
+     if (!result) reject(403, 'この招待を変更できません。');
      return result;
     });
     return send(res, 201, invitation);
    }
+   if (section === 'members' && uuid.test(target ?? '') && req.method === 'PATCH') {
+    const {role} = await readJson(req, 4096);
+    if (!assignableRoles.includes(role)) reject(400, '設定する権限を確認してください。');
+    const result = await authorizedWrite(id, account.id, managers, async (db, _revision, actorRole) => {
+     const allowed = managedRoles(actorRole);
+     if (!allowed.includes(role)) reject(403, 'この権限を付与できません。');
+     const {rows: [updated]} = await db.query(
+      'UPDATE project_members SET role=$3 WHERE project_id=$1 AND account_id=$2 AND role=ANY($4::text[]) RETURNING role',
+      [id, target, role, allowed]);
+     if (!updated) reject(404, '対象が見つかりません。');
+     return updated;
+    });
+    return send(res, 200, result);
+   }
    if (['members', 'invitations'].includes(section) && uuid.test(target ?? '') && req.method === 'DELETE') {
-    await authorizedWrite(id, account.id, ['owner'], async db => {
+    await authorizedWrite(id, account.id, managers, async (db, _revision, actorRole) => {
      const query = section === 'members'
-      ? "DELETE FROM project_members WHERE project_id=$1 AND account_id=$2 AND role<>'owner'"
-      : 'DELETE FROM invitations WHERE project_id=$1 AND id=$2';
-     if (!(await db.query(query, [id, target])).rowCount) reject(404, '対象が見つかりません。');
+      ? 'DELETE FROM project_members WHERE project_id=$1 AND account_id=$2 AND role=ANY($3::text[])'
+      : 'DELETE FROM invitations WHERE project_id=$1 AND id=$2 AND role=ANY($3::text[])';
+     if (!(await db.query(query, [id, target, managedRoles(actorRole)])).rowCount) reject(404, '対象が見つかりません。');
     });
     return send(res, 200, {});
    }
