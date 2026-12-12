@@ -8,6 +8,7 @@ const roles = ['editor', 'viewer'];
 // Allow space for the data wrapper and the revision in an update request.
 const maxBody = maxProjectJsonBytes + 1024;
 const unsupportedJsonbCharacter = /[\u0000\uD800-\uDFFF]/u;
+const revisionConflict = '他のユーザーが更新しました。プロジェクトを開き直してから再編集してください。';
 class RequestError extends Error {
  constructor(status, message) { super(message); this.status = status; }
 }
@@ -50,8 +51,9 @@ function projectData(value) {
   if (error instanceof RequestError) throw error;
   reject(400, 'プロジェクトデータの形式を確認してください。');
  }
- if (Buffer.byteLength(serialized) > maxProjectJsonBytes) reject(413, 'プロジェクトデータは24 MiB以下にしてください。');
- return {data, serialized};
+ const bytes = Buffer.byteLength(serialized);
+ if (bytes > maxProjectJsonBytes) reject(413, 'プロジェクトデータは24 MiB以下にしてください。');
+ return {data, serialized, bytes};
 }
 
 function allowProjectTransferTime(db) {
@@ -84,17 +86,33 @@ export async function createSharedApp(env) {
   await db.query(await readFile(new URL('./schema.sql', import.meta.url), 'utf8'));
  });
 
- async function authorizedWrite(project, account, allowed, action) {
+ async function requireProjectRole(db, project, account, allowed) {
+  const {rows: [member]} = await db.query(
+   'SELECT role FROM project_members WHERE project_id=$1 AND account_id=$2', [project, account]);
+  if (!member) reject(404, 'プロジェクトが見つかりません。');
+  if (!allowed.includes(member.role)) reject(403, 'この操作の権限がありません。');
+ }
+
+ async function authorizedWrite(project, account, allowed, action, {failOnBusy = false} = {}) {
   return transaction(async db => {
-   const {rowCount} = await db.query(
-    'SELECT p.id FROM projects p JOIN project_members m ON m.project_id=p.id WHERE p.id=$1 AND m.account_id=$2 FOR UPDATE OF p',
-    [project, account]);
-   if (!rowCount) reject(404, 'プロジェクトが見つかりません。');
-   const {rows: [member]} = await db.query(
-    'SELECT role FROM project_members WHERE project_id=$1 AND account_id=$2', [project, account]);
-   if (!member) reject(404, 'プロジェクトが見つかりません。');
-   if (!allowed.includes(member.role)) reject(403, 'この操作の権限がありません。');
-   return action(db);
+   // Check the role before exposing contention, and again once the row is locked.
+   if (failOnBusy) await requireProjectRole(db, project, account, allowed);
+   let locked;
+   try {
+    const lockMode = failOnBusy ? 'FOR UPDATE OF p NOWAIT' : 'FOR UPDATE OF p';
+    const {rows} = await db.query(
+     'SELECT p.revision FROM projects p JOIN project_members m ON m.project_id=p.id WHERE p.id=$1 AND m.account_id=$2 ' + lockMode,
+     [project, account]);
+    locked = rows[0];
+   } catch (error) {
+    if (failOnBusy && error.code === '55P03') {
+     reject(409, '別の処理がこのプロジェクトを更新中です。完了後に開き直してください。');
+    }
+    throw error;
+   }
+   if (!locked) reject(404, 'プロジェクトが見つかりません。');
+   await requireProjectRole(db, project, account, allowed);
+   return action(db, locked.revision);
   });
  }
 
@@ -140,9 +158,9 @@ export async function createSharedApp(env) {
    }
    if (url.pathname === '/api/projects' && req.method === 'POST') {
     const body = await readJson(req);
-    const {data, serialized} = projectData(body.data);
+    const {data, serialized, bytes} = projectData(body.data);
     const project = await transaction(async db => {
-     if (Buffer.byteLength(serialized) > 1024 * 1024) await allowProjectTransferTime(db);
+     if (bytes > 1024 * 1024) await allowProjectTransferTime(db);
      const {rows: [created]} = await db.query('INSERT INTO projects(data) VALUES ($1) RETURNING id,revision', [serialized]);
      await db.query("INSERT INTO project_members(project_id,account_id,role) VALUES ($1,$2,'owner')", [created.id, account.id]);
      return {...created, role: 'owner'};
@@ -170,16 +188,17 @@ export async function createSharedApp(env) {
     const body = await readJson(req);
     const {revision} = body;
     if (!Number.isSafeInteger(revision) || revision < 1 || revision > 2147483646) reject(400, '更新番号が不正です。');
-    const {data, serialized} = projectData(body.data);
-    const result = await authorizedWrite(id, account.id, ['owner', 'editor'], async db => {
-     if (Buffer.byteLength(serialized) > 1024 * 1024) await allowProjectTransferTime(db);
+    const result = await authorizedWrite(id, account.id, ['owner', 'editor'], async (db, currentRevision) => {
+     if (revision !== currentRevision) reject(409, revisionConflict);
+     const {data, serialized, bytes} = projectData(body.data);
+     if (bytes > 1024 * 1024) await allowProjectTransferTime(db);
      const {rows: [updated]} = await db.query(
       'UPDATE projects SET data=$1, revision=revision+1 WHERE id=$2 AND revision=$3 RETURNING revision',
       [serialized, id, revision]);
-     if (!updated) reject(409, '他のユーザーが更新しました。プロジェクトを開き直してから再編集してください。');
-     return updated;
-    });
-    return send(res, 200, {...result, data});
+     if (!updated) reject(409, revisionConflict);
+     return {...updated, data};
+    }, {failOnBusy: true});
+    return send(res, 200, result);
    }
    if (section === 'sharing' && target === undefined && req.method === 'GET') {
     const result = await authorizedWrite(id, account.id, ['owner'], async db => {

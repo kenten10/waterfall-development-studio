@@ -153,11 +153,18 @@ test('大きなJSONの復元と、保存できない形式・容量の拒否', a
  await call(owner, '/api/projects', 413, 'POST', {data: project});
  assert.deepEqual((await call(owner, '/api/workspace', 200)).projects, before.projects);
  assert.equal((await call(owner, path, 200)).revision, 1);
- const renamed = {...imported.data, name: '大容量プロジェクトの更新'};
- const updated = await call(owner, path, 200, 'PUT', {data: renamed, revision: 1});
- assert.equal(updated.revision, 2);
+ const names = ['大容量プロジェクトの並行更新1', '大容量プロジェクトの並行更新2'];
+ const writers = [owner, owner.fork()];
+ const saves = await Promise.all(names.map((name, index) => writers[index](path, {
+  method: 'PUT',
+  headers: {Origin: base.origin, 'Content-Type': 'application/json'},
+  body: JSON.stringify({data: {...imported.data, name}, revision: 1}),
+ })));
+ assert.deepEqual(saves.map(response => response.status).sort(), [200, 409]);
+ const winner = saves.findIndex(response => response.status === 200);
+ assert.equal((await saves[winner].json()).revision, 2);
  const reopened = await call(owner, path, 200);
  assert.equal(reopened.revision, 2);
- assert.equal(reopened.data.name, renamed.name);
- assert.equal(reopened.data.artifacts[0].body, renamed.artifacts[0].body);
+ assert.equal(reopened.data.name, names[winner]);
+ assert.equal(reopened.data.artifacts[0].body, imported.data.artifacts[0].body);
 });
