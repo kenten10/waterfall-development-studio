@@ -87,6 +87,7 @@ async function persist(next, allowRecovery = false) {
   render();
  } catch (error) {
   $('#saveState').textContent = '保存失敗';
+  if (error.status === 409) error.projectSaveConflict = true;
   throw error;
  } finally {
   busy = false;
@@ -108,6 +109,12 @@ async function showWorkspace() {
 
 async function openSharedProject(id) {
  activateSharedProject(await api('/api/projects/' + id));
+}
+
+async function openSharedHome() {
+ await showWorkspace();
+ const id = new URLSearchParams(location.search).get('project');
+ if (workspace?.projects.some(project => project.id === id)) await openSharedProject(id);
 }
 
 function activateSharedProject(project) {
@@ -429,6 +436,38 @@ function generateEdit(kind,phaseId=''){if(!p.phases.length)throw Error('成果�
 
 function download(name,data,type){const url=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 const filename=s=>s.replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').slice(0,80)||'project';
+const conflictPanel = $('#dialogConflict');
+
+function warnBeforeLosingDraft(event) {
+ event.preventDefault();
+ event.returnValue = '';
+}
+
+function confirmDiscardDraft() {
+ return conflictPanel.hidden || confirm('編集中の入力は保存されていません。閉じますか？');
+}
+
+$('#dialog').addEventListener('cancel', event => {
+ if (submitting || !confirmDiscardDraft()) event.preventDefault();
+});
+
+$('#dialog').addEventListener('close', () => {
+ conflictPanel.hidden = true;
+ $('#dialogLatest').removeAttribute('href');
+ window.removeEventListener('beforeunload', warnBeforeLosingDraft);
+});
+
+$('#downloadDialogDraft').addEventListener('click', () => {
+ if (conflictPanel.hidden) return;
+ const form = $('#editor');
+ const values = new FormData(form);
+ const fields = Object.fromEntries([...form.elements].filter(control => control.name).map(control => [
+  control.name, control.multiple ? values.getAll(control.name) : values.get(control.name),
+ ]));
+ const draft = {project: p.name, editor: $('#dialogTitle').textContent, fields};
+ download(filename(p.name) + '-draft.json', JSON.stringify(draft, null, 2), 'application/json');
+});
+
 $('#editor').addEventListener('submit', async event => {
  event.preventDefault();
  if (submitting) return;
@@ -440,7 +479,14 @@ $('#editor').addEventListener('submit', async event => {
   await dialogSave(new FormData(form));
   $('#dialog').close();
  } catch (error) {
-  $('#dialogError').textContent = error.message;
+  if (error.projectSaveConflict && activeProject && $('#dialog').open) {
+   $('#dialogError').textContent = '保存が競合しました。入力はこの画面に残っています。最新版を別タブで開き、変更を確認してください。';
+   $('#dialogLatest').href = '/?project=' + encodeURIComponent(activeProject.id);
+   conflictPanel.hidden = false;
+   window.addEventListener('beforeunload', warnBeforeLosingDraft);
+  } else {
+   $('#dialogError').textContent = error.message;
+  }
  } finally {
   submitting = false;
   if (submit) submit.disabled = false;
@@ -479,7 +525,7 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-acti
  $('#phase-detail-title')?.focus();
  break;
 case 'phase-list':showPhaseList();break;
-case 'settings':go('settings');break;case 'edit-phase':phaseEdit(id);break;case 'delete-phase':if(confirm('工程と関連タスク・成果物を削除しますか？'))await persist(removePhase(p,id));break;case 'new-task':taskEdit('',id);break;case 'edit-task':taskEdit(id);break;case 'delete-task':if(confirm('タスクを削除しますか？'))await persist(removeTask(p,id));break;case 'new-artifact':artifactEdit('',id);break;case 'edit-artifact':artifactEdit(id);break;case 'delete-artifact':if(confirm('成果物を削除しますか？'))await persist(removeArtifact(p,id));break;case 'task-view':taskView=id;render();break;case 'close':$('#dialog').close();break;case 'export':download(filename(p.name)+'.json',JSON.stringify(p),'application/json');break;case 'export-md':{const x=p.artifacts.find(a=>a.id===id);if(x)download(filename(x.name)+'.md',x.body,'text/markdown');break}case 'import':$('#importFile').click();break;case 'rename':openDialog('プロジェクト名',inp('name','名称',p.name,'text',true),f=>persist({...p,name:f.get('name')}));break;case 'new-project':openDialog('新規プロジェクト',inp('name','プロジェクト名','新規プロジェクト','text',true)+select('type','プロセステンプレート',[['v','V字モデル'],['linear','標準ウォーターフォール'],['blank','空のプロセス']],'v')+(sharedMode?'':'<p class="notice">現在のデータは置き換わります。必要なら先にJSONを出力してください。</p>'),async f=>{const next=template(f.get('type'));next.name=f.get('name');if(sharedMode){await createSharedProject(next);return;}if(!confirm('現在のデータを置き換えますか？'))throw Error('作成を中止しました');await persist(next, true);go('dashboard')});break}}catch(err){alert(err.message)}});
+case 'settings':go('settings');break;case 'edit-phase':phaseEdit(id);break;case 'delete-phase':if(confirm('工程と関連タスク・成果物を削除しますか？'))await persist(removePhase(p,id));break;case 'new-task':taskEdit('',id);break;case 'edit-task':taskEdit(id);break;case 'delete-task':if(confirm('タスクを削除しますか？'))await persist(removeTask(p,id));break;case 'new-artifact':artifactEdit('',id);break;case 'edit-artifact':artifactEdit(id);break;case 'delete-artifact':if(confirm('成果物を削除しますか？'))await persist(removeArtifact(p,id));break;case 'task-view':taskView=id;render();break;case 'close':if(confirmDiscardDraft())$('#dialog').close();break;case 'export':download(filename(p.name)+'.json',JSON.stringify(p),'application/json');break;case 'export-md':{const x=p.artifacts.find(a=>a.id===id);if(x)download(filename(x.name)+'.md',x.body,'text/markdown');break}case 'import':$('#importFile').click();break;case 'rename':openDialog('プロジェクト名',inp('name','名称',p.name,'text',true),f=>persist({...p,name:f.get('name')}));break;case 'new-project':openDialog('新規プロジェクト',inp('name','プロジェクト名','新規プロジェクト','text',true)+select('type','プロセステンプレート',[['v','V字モデル'],['linear','標準ウォーターフォール'],['blank','空のプロセス']],'v')+(sharedMode?'':'<p class="notice">現在のデータは置き換わります。必要なら先にJSONを出力してください。</p>'),async f=>{const next=template(f.get('type'));next.name=f.get('name');if(sharedMode){await createSharedProject(next);return;}if(!confirm('現在のデータを置き換えますか？'))throw Error('作成を中止しました');await persist(next, true);go('dashboard')});break}}catch(err){alert(err.message)}});
 async function handleWorkspaceAction(action, id) {
  switch (action) {
   case 'workspace': return showWorkspace();
@@ -517,5 +563,5 @@ async function handleWorkspaceAction(action, id) {
 if (sharedMode) {
  $('#projectName').dataset.action = 'workspace';
  $('#main').textContent = '読み込み中';
- showWorkspace();
+ openSharedHome().catch(error => alert(error.message));
 } else render();
