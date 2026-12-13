@@ -19,7 +19,8 @@ WD Studio（略称 WDS）は、MITライセンスの統合的ウォーターフ�
 Node.js 20以上とDocker Composeが必要です。
 
 ```sh
-node scripts/setup-local.mjs
+npm ci --ignore-scripts
+npm run setup:local
 docker compose up -d --build --wait
 ```
 
@@ -39,9 +40,10 @@ docker compose up -d --build --wait
 
 ### Node.js（単体版）
 
-Node.js 20以上。追加依存パッケージなし。
+Node.js 20以上。CIではNode.js 24を使用します。
 
 ```sh
+npm ci --ignore-scripts
 npm start
 ```
 
@@ -76,7 +78,9 @@ Docker版のHTTP配信はCSPでスクリプトを同一配信元に限定し、�
 
 ## 構成
 
-`src/core.mjs` はデータモデル・検証・集計、`src/app.mjs` はUI・保存処理、`tests/` は回帰テスト、`docs/` は設計とロードマップです。
+TypeScript（.mts）で実装しています。npm run compile で型検査を行い、実行用のESモジュールを out/ に生成します。
+
+`src/core.mts` はデータモデル・検証・集計、`src/app.mts` はUI・保存処理、`tests/` は回帰テスト、`docs/` は設計とロードマップです。
 
 ## 現在の制約
 

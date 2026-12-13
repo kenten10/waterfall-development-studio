@@ -12,9 +12,10 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
+      - run: npm ci --ignore-scripts
       - run: npm test
       - run: npm run build
-      - run: node scripts/setup-local.mjs
+      - run: npm run setup:local
       - run: docker compose up -d --build --wait --wait-timeout 180
       - run: npm run test:shared
       - run: docker compose logs --tail=80 app identity

@@ -6,9 +6,9 @@
 
 ## 構成と作業手順
 
-- `src/core.mjs` はローカル版と共有版のデータモデル、`src/app.mjs` は画面と保存先の切り替え、`backend/` は共有APIとOIDCを担当する。
+- `src/core.mts` はローカル版と共有版のデータモデル、`src/app.mts` は画面と保存先の切り替え、`backend/` は共有APIとOIDCを担当する。
 - `README.md` の起動手順、`docs/architecture.md` の設計を参照する。MITライセンスの配布HTMLは `npm run build` で生成する。
-- Docker内で `node --test tests/*.test.mjs` と `node build.mjs` を実行する。共有機能の変更は専用のCompose環境で `npm run test:shared` も実施する。結合テストは検証用プロジェクトを作成する。
+- Docker内で `npm test` と `npm run build` を実行する。共有機能の変更は専用のCompose環境で `npm run test:shared` も実施する。結合テストは検証用プロジェクトを作成する。
 - Gitで変更を管理し、テストの秘密値、生成物、ユーザーのプロジェクトデータをコミットしない。
 
 ## 紹介スライドの更新

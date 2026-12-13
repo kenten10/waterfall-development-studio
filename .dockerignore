@@ -1,7 +1,10 @@
 *
 !Dockerfile
 !LICENSE
-!server.mjs
+!*.mts
+!tsconfig.json
+!scripts/**
+!tests/**
 !src/
 !src/**
 !package.json
