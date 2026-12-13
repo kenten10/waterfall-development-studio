@@ -90,6 +90,14 @@ test('Composeの4ユーザーでOIDC、招待、プロジェクト隔離、書�
   assert.ok(draftKeys.every((value) => /^[a-f0-9]{64}$/.test(value)));
   assert.equal(new Set(draftKeys).size, draftKeys.length);
   assert.ok((await call(editor, '/api/workspace', 200)).draftKey === draftKeys[1]);
+  const ownerSession = await call(owner, '/api/workspace', 200);
+  assert.match(ownerSession.sessionTag, /^[a-f0-9]{64}$/);
+  assert.notEqual(ownerSession.sessionTag, ownerSession.draftKey);
+  const headers = { Origin: base.origin, 'X-WDS-Session': ownerSession.sessionTag };
+  assert.equal((await owner('/api/workspace', { headers })).status, 200);
+  assert.equal((await editor('/api/workspace', { headers })).status, 401);
+  assert.equal((await editor('/auth/logout', { headers, method: 'POST' })).status, 401);
+  await call(editor, '/api/workspace', 200);
   const name = '共有テスト ' + crypto.randomUUID();
   const created = await call(owner, '/api/projects', 201, 'POST', { data: { ...template('v'), name } });
   const { id } = created;
@@ -140,6 +148,14 @@ test('Composeの4ユーザーでOIDC、招待、プロジェクト隔離、書�
   assert.equal((await call(editor, project, 200)).role, 'editor');
   assert.equal((await call(viewer, project, 200)).role, 'viewer');
   const changes = { ...saved.data, name: '編集者が変更した名前' };
+  // This tab still belongs to the owner, but the browser's cookie now belongs to the editor.
+  const staleSave = await editor(project, {
+    method: 'PUT',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ data: changes, revision: 1 }),
+  });
+  assert.equal(staleSave.status, 401);
+  assert.equal((await call(owner, project, 200)).revision, 1);
   await call(viewer, project, 403, 'PUT', { data: changes, revision: 1 });
   await call(editor, project + '/sharing', 403);
   await call(editor, project + '/invitations', 403, 'POST', {

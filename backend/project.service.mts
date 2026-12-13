@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { Pool } from 'pg';
 import {
+  projectWriters as writers,
   builtInProcessTemplates,
   copyProcessPhases,
   maxProjectJsonBytes,
@@ -10,10 +11,10 @@ import {
 } from '../src/core.mjs';
 import { Inject, Injectable } from '@nestjs/common';
 import { reject, RequestError, uuid } from './request.mjs';
-export type Account = { id: string; email: string; draftKey: string };
+export type Account = { id: string; email: string; sessionTag: string; draftKey: string };
 type Input = Record<string, unknown>;
 const managers = ['owner', 'admin'];
-const writers = [...managers, 'editor'];
+
 const contributorRoles = ['editor', 'viewer'];
 const assignableRoles = ['admin', ...contributorRoles];
 const managedRoles = (actorRole: string) => (actorRole === 'owner' ? assignableRoles : contributorRoles);
@@ -171,6 +172,7 @@ export class ProjectService {
     ]);
     return {
       email: account.email,
+      sessionTag: account.sessionTag,
       draftKey: account.draftKey,
       projects: projects.rows,
       invitations: invitations.rows,

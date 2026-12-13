@@ -1,3 +1,4 @@
+import { canWriteProject } from './core.mjs';
 import { createRoot } from 'react-dom/client';
 import { Children, Fragment, type ReactNode, type ComponentType } from 'react';
 import { flushSync } from 'react-dom';
@@ -70,6 +71,7 @@ type Invitation = Member & { name: string; projectId: string };
 type ProcessTemplate = { id: string; name: string; phaseCount?: number; phases: Phase[] };
 let workspace: {
     email: string;
+    sessionTag: string;
     draftKey: string;
     projects: ProjectEntry[];
     invitations: Invitation[];
@@ -216,7 +218,18 @@ function go(next: string) {
   render();
 }
 const mayManageSharing = () => ['owner', 'admin'].includes(activeProject?.role ?? '');
-const mayEdit = () => !sharedMode || mayManageSharing() || activeProject?.role === 'editor';
+const mayEdit = () => !sharedMode || canWriteProject(activeProject?.role);
+const sessions =
+  sharedMode && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('wds-session') : null;
+function refreshSession() {
+  document.body.hidden = true;
+  window.removeEventListener('beforeunload', warnBeforeLosingDraft);
+  location.reload();
+}
+if (sessions)
+  sessions.onmessage = ({ data }) => {
+    if (workspace && data !== workspace.sessionTag) refreshSession();
+  };
 const roleName = (role: string) =>
   (({ owner: '所有者', admin: '管理者', editor: '編集者', viewer: '閲覧者' }) as Record<string, string>)[
     role
@@ -228,17 +241,21 @@ async function api(path: string, method = 'GET', body?: unknown) {
   const res = await fetch(path, {
     method,
     cache: 'no-store',
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    headers: {
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...(workspace ? { 'X-WDS-Session': workspace.sessionTag } : {}),
+    },
     body: body ? JSON.stringify(body) : undefined,
   });
   const result = await res.json();
   if (!res.ok) {
     if (res.status === 401) {
+      if (workspace) refreshSession();
       workspace = null;
       activeProject = null;
       sharing = null;
       p = template('blank');
-      if ($('#dialog').open && $('#dialogConflict').hidden) $('#dialog').close();
+      if ($('#dialog').open) $('#dialog').close();
       render();
     }
     throw Object.assign(Error(result.error || 'サーバーへの接続に失敗しました。'), { status: res.status });
@@ -274,6 +291,7 @@ async function persist(next: Project, allowRecovery = false) {
 async function showWorkspace() {
   try {
     workspace = await api('/api/workspace');
+    sessions?.postMessage(workspace?.sessionTag);
     workspaceError = '';
   } catch (caught) {
     const error = asError(caught);
@@ -1411,6 +1429,7 @@ function openDialog(
     needsLatest: false,
   };
   $('#dialog').showModal();
+  syncDraftActions();
 }
 function phaseEdit(p: Project, id: string) {
   const old = p.phases.find((x) => x.id === id),
@@ -2567,8 +2586,7 @@ $('#loadDialogLatest').addEventListener('click', async () => {
   syncDraftActions();
   try {
     const latest = await api('/api/projects/' + requireProject().id);
-    if (!['owner', 'editor'].includes(latest.role))
-      throw Error('編集権限が変更されました。入力はJSONに退避できます。');
+    if (!canWriteProject(latest.role)) throw Error('編集権限が変更されました。入力はJSONに退避できます。');
     applyLatestDraft(latest, draftSnapshot());
     rememberConflictDraft();
   } catch (caught) {
@@ -2578,7 +2596,7 @@ $('#loadDialogLatest').addEventListener('click', async () => {
     submitting = false;
     syncDraftActions();
   }
-  if (!requireDraft().needsLatest) {
+  if (dialogDraft && !dialogDraft.needsLatest) {
     (
       conflictChoices.querySelector<HTMLButtonElement>('button:not(:disabled)') || $('#editor [type=submit]')
     ).focus();
@@ -2601,14 +2619,14 @@ async function restoreConflictDraft(requested: string | null) {
   )
     return false;
   const member = workspace.projects.find((project) => project.id === snapshot.projectId);
-  if (!['owner', 'editor'].includes(member?.role ?? '')) return false;
+  if (!canWriteProject(member?.role)) return false;
   let project;
   try {
     project = await api('/api/projects/' + snapshot.projectId);
   } catch {
     return false;
   }
-  if (!['owner', 'editor'].includes(project.role)) return false;
+  if (!canWriteProject(project.role)) return false;
   activateSharedProject(project);
   selected = snapshot.selected;
   const savedPage = menus.some(([id]) => id === snapshot.page) || snapshot.page === 'phaseDetail';
@@ -2671,7 +2689,13 @@ $('#dialog').addEventListener('cancel', (event) => {
 
 $('#dialog').addEventListener('close', () => {
   if (dialogDraft?.backupStarted) clearConflictBackup();
+  if ($('#dialog').open) return;
   dialogDraft = undefined;
+  dialogSave = null;
+  formRoot.render(null);
+  $('#dialogTitle').textContent = '';
+  $('#dialogError').textContent = '';
+  syncDraftActions();
   conflictPanel.hidden = true;
   choicesRoot.render(null);
   draftStorageStatus.textContent = '';
@@ -2929,6 +2953,7 @@ async function handleWorkspaceAction(action: string, id: string) {
     }
     case 'shared-logout':
       await api('/auth/logout', 'POST');
+      sessions?.postMessage(null);
       clearConflictBackup();
       workspace = null;
       activeProject = null;
@@ -2994,7 +3019,7 @@ async function handleWorkspaceAction(action: string, id: string) {
 
 if (sharedMode) {
   window.addEventListener('pagehide', (event) => {
-    if (event.persisted && !conflictPanel.hidden) document.body.hidden = true;
+    if (event.persisted) document.body.hidden = true;
   });
   window.addEventListener('pageshow', (event) => {
     if (event.persisted && document.body.hidden) {

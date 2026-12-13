@@ -43,6 +43,7 @@ export class OriginGuard {
     http.getResponse<ServerResponse>().setHeader('Cache-Control', 'no-store');
     if (req.method !== 'GET' && req.headers.origin !== this.session.origin.origin)
       reject(403, 'リクエスト元が不正です。');
+    if (!this.session.auth.matchesSession(req)) reject(401, 'ログイン状態が変わりました。');
     return true;
   }
 }
