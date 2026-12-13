@@ -5,10 +5,14 @@
     "outDir": "out",
     "rootDir": ".",
     "noEmitOnError": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "strict": true,
+    "experimentalDecorators": true,
+    "jsx": "react-jsx"
   },
   "include": [
-    "**/*.mts"
+    "**/*.mts",
+    "src/*.tsx"
   ],
   "exclude": [
     "node_modules",

@@ -1,3 +1,6 @@
+import { createRoot } from 'react-dom/client';
+import { createElement } from 'react';
+import { Roadmap } from './Roadmap.js';
 import {
   uid,
   statuses,
@@ -46,20 +49,40 @@ import {
   processTemplateName,
   projectFromProcess,
 } from './core.mjs';
-const $ = (s) => document.querySelector(s),
+interface Elements {
+  '#dialog': HTMLDialogElement;
+  '#dialogLatest': HTMLAnchorElement;
+  '#editor': HTMLFormElement;
+  '#loadDialogLatest': HTMLButtonElement;
+  '#editor [type=submit]': HTMLButtonElement;
+  'meta[name="workbench-mode"]': HTMLMetaElement;
+}
+const $ = <K extends string>(s: K) =>
+    document.querySelector<K extends keyof Elements ? Elements[K] : HTMLElement>(s)!,
   key = 'waterfall-workbench-v1';
 const processTemplatesKey = 'wds-process-templates-v1';
 const sharedMode = $('meta[name="workbench-mode"]')?.content === 'shared';
-let workspace,
-  activeProject,
-  sharing,
-  workspaceError,
+import type { Project, Phase } from './core.mjs';
+type ProjectEntry = { id: string; name: string; role: string; revision: number };
+type Member = { id: string; email: string; role: string };
+type Invitation = Member & { name: string; projectId: string };
+type ProcessTemplate = { id: string; name: string; phaseCount?: number; phases: Phase[] };
+let workspace: {
+    email: string;
+    draftKey: string;
+    projects: ProjectEntry[];
+    invitations: Invitation[];
+    processTemplates: ProcessTemplate[];
+  } | null = null,
+  activeProject: ProjectEntry | null = null,
+  sharing: { members: Member[]; invitations: Invitation[] } | null = null,
+  workspaceError = '',
   busy = false,
   submitting = false;
-const esc = (s) =>
+const esc = (s: unknown) =>
   String(s ?? '').replace(
     /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c,
   );
 const E = esc;
 const menus = [
@@ -74,7 +97,7 @@ const menus = [
   ['settings', '⚙', '設定・連携'],
 ];
 let p: import('./core.mjs').Project,
-  savedData,
+  savedData: string | null,
   loadError = '';
 try {
   savedData = sharedMode ? null : localStorage.getItem(key);
@@ -85,14 +108,14 @@ try {
   loadError = '保存データを読み込めませんでした。JSONバックアップから復元してください。';
 }
 let page = 'dashboard',
-  selected = p.phases[0]?.id,
+  selected: string | undefined = p.phases[0]?.id,
   taskView = 'table',
   filter = '',
-  dialogSave = null,
+  dialogSave: SaveDialog | null = null,
   reportGroup = 'requirements',
   dataGroup = 'basic',
   recordKind = 'screens';
-const providers = {
+const providers: Record<string, string> = {
   local: 'アプリ内',
   'google-drive': 'Google Drive / Docs / Sheets',
   onedrive: 'OneDrive / Microsoft 365',
@@ -101,15 +124,15 @@ const providers = {
   notion: 'Notion',
   other: 'その他の外部サービス',
 };
-const phaseName = (id) => p.phases.find((x) => x.id === id)?.name ?? '—';
-const taskName = (id) => p.tasks.find((x) => x.id === id)?.name ?? '—';
-const artifactName = (id) => p.artifacts.find((x) => x.id === id)?.name ?? '—';
-const btn = (label, action, id = '', extra = '') =>
+const phaseName = (id: string) => p.phases.find((x) => x.id === id)?.name ?? '—';
+const taskName = (id: string) => p.tasks.find((x) => x.id === id)?.name ?? '—';
+const artifactName = (id: string) => p.artifacts.find((x) => x.id === id)?.name ?? '—';
+const btn = (label: string, action: string, id = '', extra = '') =>
   `<button class="btn ${extra}" data-action="${E(action)}" data-id="${E(id)}">${E(label)}</button>`;
-const chip = (s) =>
+const chip = (s: string) =>
   `<span class="chip ${['完了', '承認済'].includes(s) ? 'done' : s === '進行中' ? 'doing' : s === 'レビュー待ち' ? 'review' : ''}">${E(s)}</span>`;
-const empty = (s) => `<div class="empty">${E(s)}</div>`;
-const head = (ey, title, desc, actions = '') =>
+const empty = (s: string) => `<div class="empty">${E(s)}</div>`;
+const head = (ey: string, title: string, desc: string, actions = '') =>
   `<div class="page-head"><div><div class="eyebrow">${E(ey)}</div><h1>${E(title)}</h1><p class="muted">${E(desc)}</p></div><div class="actions">${actions}</div></div>`;
 async function save(next: import('./core.mjs').Project, allowRecovery = false) {
   if (busy) throw Error('保存中です。完了してから操作してください。');
@@ -146,14 +169,17 @@ async function save(next: import('./core.mjs').Project, allowRecovery = false) {
   $('#saveState').textContent = 'ローカル保存済み';
   render();
 }
-function go(next) {
+function go(next: string) {
   page = next;
   filter = '';
   render();
 }
-const mayManageSharing = () => ['owner', 'admin'].includes(activeProject?.role);
+const mayManageSharing = () => ['owner', 'admin'].includes(activeProject?.role ?? '');
 const mayEdit = () => !sharedMode || mayManageSharing() || activeProject?.role === 'editor';
-const roleName = (role) => ({ owner: '所有者', admin: '管理者', editor: '編集者', viewer: '閲覧者' })[role];
+const roleName = (role: string) =>
+  (({ owner: '所有者', admin: '管理者', editor: '編集者', viewer: '閲覧者' }) as Record<string, string>)[
+    role
+  ];
 const managedRoles = () =>
   activeProject?.role === 'owner' ? ['admin', 'editor', 'viewer'] : ['editor', 'viewer'];
 
@@ -179,24 +205,24 @@ async function api(path: string, method = 'GET', body?: unknown) {
   return result;
 }
 
-async function persist(next, allowRecovery = false) {
+async function persist(next: Project, allowRecovery = false) {
   if (!sharedMode) return save(next, allowRecovery);
-  if (!mayEdit()) throw Error('このプロジェクトは閲覧専用です。');
+  if (!activeProject || !mayEdit()) throw Error('このプロジェクトは閲覧専用です。');
   if (busy) throw Error('保存中です。完了してから操作してください。');
   busy = true;
   $('#saveState').textContent = '保存中';
   try {
-    const result = await api('/api/projects/' + activeProject.id, 'PUT', {
+    const result = await api('/api/projects/' + requireProject().id, 'PUT', {
       data: next,
-      revision: activeProject.revision,
+      revision: requireProject().revision,
     });
-    activeProject.revision = result.revision;
+    requireProject().revision = result.revision;
     p = result.data;
     $('#saveState').textContent = '共有プロジェクトに保存済み';
     render();
   } catch (error) {
     $('#saveState').textContent = '保存失敗';
-    if (error.status === 409) error.projectSaveConflict = true;
+    if (error instanceof Error && 'status' in error && error.status === 409) Object.assign(error,{projectSaveConflict:true});
     throw error;
   } finally {
     busy = false;
@@ -207,7 +233,8 @@ async function showWorkspace() {
   try {
     workspace = await api('/api/workspace');
     workspaceError = '';
-  } catch (error) {
+  } catch (caught) {
+    const error = asError(caught);
     if (error.status !== 401) workspaceError = error.message;
   }
   activeProject = null;
@@ -216,7 +243,7 @@ async function showWorkspace() {
   go('workspace');
 }
 
-async function openSharedProject(id) {
+async function openSharedProject(id: string) {
   activateSharedProject(await api('/api/projects/' + id));
 }
 
@@ -226,13 +253,13 @@ async function openSharedHome() {
     await showWorkspace();
     const id = new URLSearchParams(location.search).get('project');
     if (await restoreConflictDraft(id)) return;
-    if (workspace?.projects.some((project) => project.id === id)) await openSharedProject(id);
+    if (id && workspace?.projects.some((project) => project.id === id)) await openSharedProject(id);
   } finally {
     busy = false;
   }
 }
 
-function activateSharedProject(project) {
+function activateSharedProject(project: ProjectEntry & { data: Project }) {
   activeProject = project;
   p = project.data;
   selected = undefined;
@@ -241,7 +268,7 @@ function activateSharedProject(project) {
   go('dashboard');
 }
 
-async function createSharedProject(data) {
+async function createSharedProject(data: Project) {
   activateSharedProject(await api('/api/projects', 'POST', { data }));
 }
 
@@ -258,7 +285,7 @@ function readLocalProcessTemplates() {
   return entries;
 }
 
-async function changeLocalProcessTemplates(change) {
+async function changeLocalProcessTemplates(change: (entries: ProcessTemplate[]) => ProcessTemplate[]) {
   function write() {
     localStorage.setItem(processTemplatesKey, JSON.stringify(change(readLocalProcessTemplates())));
   }
@@ -266,7 +293,7 @@ async function changeLocalProcessTemplates(change) {
   else write();
 }
 
-function processTemplateSection(templates, action) {
+function processTemplateSection(templates: ProcessTemplate[], action: string) {
   const rows = templates
     .map(
       (item) =>
@@ -296,7 +323,9 @@ function localProcessTemplateSection() {
 }
 
 async function openNewProjectDialog() {
-  const personal = sharedMode ? (await api('/api/workspace')).processTemplates : readLocalProcessTemplates();
+  const personal: ProcessTemplate[] = sharedMode
+    ? (await api('/api/workspace')).processTemplates
+    : readLocalProcessTemplates();
   const options = [
     ['', 'テンプレートなし（工程0件）'],
     ...builtInProcessTemplates,
@@ -310,14 +339,14 @@ async function openNewProjectDialog() {
         (sharedMode
           ? ''
           : '<p class="notice">現在のデータは置き換わります。必要なら先にJSONを出力してください。</p>'),
-      async (form) => {
-        const name = form.get('name');
-        const choice = form.get('template');
+      async (form: FormData) => {
+        const name = String(form.get('name') ?? '');
+        const choice = String(form.get('template') ?? '');
         if (sharedMode) {
           activateSharedProject(await api('/api/projects', 'POST', { name, templateId: choice || null }));
           return;
         }
-        const saved = choice && readLocalProcessTemplates().find((item) => item.id === choice);
+        const saved = readLocalProcessTemplates().find((item) => item.id === choice);
         if (choice && !saved && !builtInProcessTemplates.some(([id]) => id === choice)) {
           throw Error('工程テンプレートが見つかりません。選び直してください。');
         }
@@ -339,7 +368,7 @@ function openSaveProcessTemplateDialog() {
   openDialog(() =>
     editor('工程テンプレートを保存', form, async (input) => {
       const name = processTemplateName(input.get('name'));
-      if (sharedMode) await api('/api/process-templates', 'POST', { name, projectId: activeProject.id });
+      if (sharedMode) await api('/api/process-templates', 'POST', { name, projectId: requireProject().id });
       else
         await changeLocalProcessTemplates((entries) => {
           if (entries.some((item) => item.name === name))
@@ -352,7 +381,7 @@ function openSaveProcessTemplateDialog() {
 }
 
 async function showSharing() {
-  sharing = await api('/api/projects/' + activeProject.id + '/sharing');
+  sharing = await api('/api/projects/' + requireProject().id + '/sharing');
   go('sharing');
 }
 
@@ -412,8 +441,8 @@ function workspacePage() {
 
 function sharingPage() {
   const allowed = managedRoles();
-  const members = sharing.members
-    .map(
+  const members = requireSharing()
+    .members.map(
       (member) =>
         '<div class="list-row"><div>' +
         E(member.email) +
@@ -429,8 +458,8 @@ function sharingPage() {
         '</div>',
     )
     .join('');
-  const invitations = sharing.invitations
-    .map(
+  const invitations = requireSharing()
+    .invitations.map(
       (invitation) =>
         '<div class="list-row"><div>' +
         E(invitation.email) +
@@ -452,7 +481,13 @@ function sharingPage() {
   );
 }
 
+let roadmapRoot: ReturnType<typeof createRoot> | undefined;
 function render() {
+  if (roadmapRoot && (page !== 'dashboard' || (sharedMode && !activeProject))) {
+    roadmapRoot.unmount();
+    roadmapRoot = undefined;
+  }
+
   clearPhaseDrag();
   const inWorkspace = sharedMode && (!activeProject || page === 'workspace');
   $('.header-actions [data-action="export"]').hidden = inWorkspace;
@@ -479,8 +514,7 @@ function render() {
     $('#nav').insertAdjacentHTML('beforeend', btn('プロジェクト一覧', 'workspace'));
     if (mayManageSharing()) $('#nav').insertAdjacentHTML('beforeend', btn('共有', 'shared-sharing'));
   }
-  const pages = {
-    dashboard,
+  const pages: Record<string, () => string> = {
     process: processPage,
     phaseDetail: phaseDetailPage,
     tasks: tasksPage,
@@ -492,61 +526,22 @@ function render() {
     settings,
     sharing: sharingPage,
   };
+  if (page === 'dashboard') {
+    roadmapRoot ??= createRoot($('#main'));
+    roadmapRoot.render(createElement(Roadmap, { project: p, loadError }));
+    return;
+  }
   $('#main').innerHTML = pages[page]();
   if (!mayEdit())
-    for (const button of $('#main').querySelectorAll('button[data-action]')) {
+    for (const button of $('#main').querySelectorAll<HTMLButtonElement>('button[data-action]')) {
       if (
         /^(edit-|new-|delete-|record-(up|down)$|phase-document$|generate-document$|case-result$|project-info$|rename$)/.test(
-          button.dataset.action,
+          button.dataset.action ?? '',
         ) &&
         button.dataset.action !== 'new-project'
       )
         button.disabled = true;
     }
-}
-const roleLabel = {
-  done: '完了',
-  current: '現在の工程',
-  ready: '着手可能',
-  next: '次の工程',
-  waiting: '待機中',
-};
-
-function dashboard() {
-  const { current, rows } = phaseFlow(p);
-  const phaseCards = rows
-    .map(({ id, index, role, unmet }) => {
-      const phase = p.phases[index];
-      const label = role === 'ready' && current.length ? '並行着手可能' : roleLabel[role];
-      const dependency = role === 'next' ? `${E(unmet.map(phaseName).join('、'))}の完了後` : '';
-      return `
-   <li>
-    <button class="road-step ${role}" data-action="phase" data-id="${E(id)}">
-     <span class="step-top">
-      <span class="step-number" aria-hidden="true">${String(index + 1).padStart(2, '0')}</span>
-      <span class="step-state">${label}</span>
-     </span>
-     <strong>${E(phase.name)}</strong>
-     ${dependency ? `<span class="step-dependency">${dependency}</span>` : ''}
-    </button>
-   </li>`;
-    })
-    .join('');
-
-  return `
-  <section class="card roadmap" aria-labelledby="roadmap-title">
-   <h1 id="roadmap-title">開発ロードマップ</h1>
-   ${loadError ? `<p class="notice" role="alert">${E(loadError)}</p>` : ''}
-   ${
-     rows.length
-       ? `
-    <p class="muted">工程を選択すると、目的・手順・成果物・完了条件を確認できます。</p>
-    <ol class="road-grid" role="list">${phaseCards}</ol>
-   `
-       : `<div class="empty">工程がありません。開発プロセスから工程を追加できます。
-    ${btn('開発プロセスを開く', 'nav', 'process')}</div>`
-   }
-  </section>`;
 }
 function processPage() {
   const canReorder = mayEdit() && p.phases.length > 1;
@@ -590,6 +585,7 @@ function processPage() {
 
 function phaseDetailPage() {
   const ph = p.phases.find((phase) => phase.id === selected);
+  if (!ph) return processPage();
   return `
   <div class="actions phase-back">${btn('← 工程一覧に戻る', 'phase-list')}</div>
   <section class="card phase-detail" aria-labelledby="phase-detail-title">
@@ -643,24 +639,35 @@ function showPhaseList() {
   (card ?? $('#main')).focus();
 }
 
-let phaseDrag = null;
+interface PhaseDrag {
+  handle: HTMLElement;
+  source: HTMLElement;
+  list: HTMLElement;
+  pointerId: number;
+  x: number;
+  y: number;
+  active?: boolean;
+  frame?: number;
+  target?: { row: HTMLElement; position: string } | null;
+}
+let phaseDrag: PhaseDrag | null = null;
 
 function clearPhaseDrag() {
   const drag = phaseDrag;
   if (!drag) return;
   phaseDrag = null;
-  cancelAnimationFrame(drag.frame);
+  if (drag.frame !== undefined) cancelAnimationFrame(drag.frame);
   drag.source.classList.remove('phase-dragging');
   drag.target?.row.removeAttribute('data-drop-position');
   if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId);
 }
 
-function updatePhaseDrop(drag) {
+function updatePhaseDrop(drag: PhaseDrag) {
   const bounds = drag.list.getBoundingClientRect();
   let target;
   if (drag.x >= bounds.left && drag.x <= bounds.right && drag.y >= bounds.top && drag.y <= bounds.bottom) {
     const row = [...drag.list.children].find((item) => drag.y <= item.getBoundingClientRect().bottom);
-    if (row) {
+    if (row instanceof HTMLElement) {
       const { top, height } = row.getBoundingClientRect();
       const position = drag.y < top + height / 2 ? 'before' : 'after';
       target = { row, position };
@@ -687,24 +694,26 @@ function scrollPhaseDrag() {
   drag.frame = requestAnimationFrame(scrollPhaseDrag);
 }
 
-async function savePhaseOrder(phases, id) {
+async function savePhaseOrder(phases: Phase[], id: string) {
   if (phases === p.phases) return;
   try {
     await persist({ ...p, phases });
-  } catch (error) {
+  } catch (caught) {
+    const error = asError(caught);
     alert(error.message);
     return;
   }
   const row = [...document.querySelectorAll<HTMLElement>('.phase-row')].find(
     (item) => item.dataset.phaseId === id,
   );
-  row?.querySelector<HTMLElement>('.phase-handle').focus();
+  row?.querySelector<HTMLElement>('.phase-handle')?.focus();
 }
 
 $('#main').addEventListener('pointerdown', (event) => {
   const handle = (event.target as Element).closest<HTMLElement>('.phase-handle');
   if (!handle || phaseDrag || !event.isPrimary || event.button !== 0) return;
-  const source = handle.closest('.phase-row');
+  const source = handle.closest<HTMLElement>('.phase-row');
+  if (!source?.parentElement) return;
   phaseDrag = {
     handle,
     source,
@@ -739,14 +748,14 @@ $('#main').addEventListener('pointerup', (event) => {
     updatePhaseDrop(drag);
   }
   const target = drag.target;
-  const id = drag.source.dataset.phaseId;
+  const id = drag.source.dataset.phaseId ?? '';
   clearPhaseDrag();
   if (!target) return;
   const before = target.position === 'before' ? target.row : target.row.nextElementSibling;
-  savePhaseOrder(moveItemBefore(p.phases, id, before?.dataset.phaseId ?? null), id);
+  savePhaseOrder(moveItemBefore(p.phases, id, (before as HTMLElement | null)?.dataset.phaseId ?? null), id);
 });
 
-for (const type of ['pointercancel', 'lostpointercapture']) {
+for (const type of ['pointercancel', 'lostpointercapture'] as const) {
   $('#main').addEventListener(type, (event) => {
     if (phaseDrag?.pointerId === event.pointerId) clearPhaseDrag();
   });
@@ -761,7 +770,8 @@ document.addEventListener('keydown', (event) => {
   if (phaseDrag || !(event.target as Element).closest<HTMLElement>('.phase-handle')) return;
   if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
   event.preventDefault();
-  const id = (event.target as Element).closest<HTMLElement>('.phase-row').dataset.phaseId;
+  const id = (event.target as Element).closest<HTMLElement>('.phase-row')?.dataset.phaseId;
+  if (!id) return;
   savePhaseOrder(moveItem(p.phases, id, event.key === 'ArrowUp' ? -1 : 1), id);
 });
 
@@ -792,14 +802,14 @@ function tasksPage() {
     }</section>`
   );
 }
-const day = (s) => Date.parse(s) / 86400000;
+const day = (s: string) => Date.parse(s) / 86400000;
 function schedule() {
   const ts = p.tasks.filter((t) => t.start && t.end),
     sorted = [...ts].sort((a, b) => a.start.localeCompare(b.start));
   const min = ts.length ? Math.min(...ts.map((t) => day(t.start))) : day(dateOffset(0)),
     max = ts.length ? Math.max(...ts.map((t) => day(t.end))) + 1 : min + 7,
     span = Math.max(7, max - min);
-  const fmt = (n) => new Date(n * 86400000).toISOString().slice(0, 10);
+  const fmt = (n: number) => new Date(n * 86400000).toISOString().slice(0, 10);
   return (
     head(
       'TIMELINE',
@@ -866,17 +876,42 @@ function settings() {
       )}</section>${sharedMode ? '' : localProcessTemplateSection()}<section class="card"><h2>OSS情報</h2><p>WD Studio v0.1.4 / MIT License</p><p class="muted">Waterfall Development Studio（WDS）は、統合的ウォーターフォール開発ツールです。</p></section></div>`
   );
 }
-const inp = (name, label, val = '', type = 'text', required = false) =>
+const inp = (name: string, label: string, val = '', type = 'text', required = false) =>
   `<label>${E(label)}<input name="${name}" type="${type}" value="${E(val)}" ${required ? 'required' : ''}></label>`;
-const area = (name, label, val = '', cls = '') =>
+const area = (name: string, label: string, val = '', cls = '') =>
   `<label>${E(label)}<textarea name="${name}" class="${cls}">${E(val)}</textarea></label>`;
-const select = (name, label, options, val, multiple = false) =>
+const select = (name: string, label: string, options: string[][], val: string | string[], multiple = false) =>
   `<label>${E(label)}<select name="${name}" ${multiple ? 'multiple' : ''}>${options.map(([k, v]) => `<option value="${E(k)}" ${(multiple ? (val ?? []).includes(k) : val === k) ? 'selected' : ''}>${E(v)}</option>`).join('')}</select></label>`;
-const opts = (arr) => arr.map((x) => [x.id, x.name]);
-const simple = (arr) => arr.map((x) => [x, x]);
-const editor = (title, body, save) => ({ title, body, save });
-let dialogDraft;
-function openDialog(build: (project: import('./core.mjs').Project) => ReturnType<typeof editor>, recipe?) {
+const opts = (arr: { id: string; name: string }[]) => arr.map((x) => [x.id, x.name]);
+const simple = (arr: string[]) => arr.map((x) => [x, x]);
+function textFields(form: FormData) {
+  return Object.fromEntries(Array.from(form, ([key, value]) => [key, String(value)] as const));
+}
+type SaveDialog = (form: FormData) => unknown;
+type DraftControl = (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement) & {
+  options?: HTMLOptionsCollection;
+  multiple?: boolean;
+};
+const editor = (title: string, body: string, save: SaveDialog | null) => ({ title, body, save });
+type Comparison = { mine: unknown; label: string; mineText?: string };
+type DialogState = {
+  generation?: number;
+  backupStarted?: boolean;
+  build: (project: Project) => ReturnType<typeof editor>;
+  recipe?: { kind: string; args: string[] };
+  base: ReturnType<typeof draftValues>;
+  projectName: string;
+  conflicts: Map<string, Comparison>;
+  decisions: Map<string, string>;
+  needsLatest: boolean;
+  recoveryFields?: Map<string, unknown>;
+  recoveryLabels?: Map<string, string>;
+};
+let dialogDraft: DialogState | undefined;
+function openDialog(
+  build: (project: import('./core.mjs').Project) => ReturnType<typeof editor>,
+  recipe?: { kind: string; args: string[] },
+) {
   const { title, body, save } = build(p);
   $('#dialogTitle').textContent = title;
   $('#dialogBody').innerHTML = body;
@@ -893,7 +928,7 @@ function openDialog(build: (project: import('./core.mjs').Project) => ReturnType
   };
   $('#dialog').showModal();
 }
-function phaseEdit(p, id) {
+function phaseEdit(p: Project, id: string) {
   const old = p.phases.find((x) => x.id === id),
     x = old ?? {
       id: uid(),
@@ -921,9 +956,9 @@ function phaseEdit(p, id) {
     async (f) => {
       const next = {
         ...x,
-        ...Object.fromEntries(f),
-        depends: f.getAll('depends'),
-        verifies: f.getAll('verifies'),
+        ...textFields(f),
+        depends: f.getAll('depends').map(String),
+        verifies: f.getAll('verifies').map(String),
       };
       selected = x.id;
       await persist({
@@ -933,7 +968,7 @@ function phaseEdit(p, id) {
     },
   );
 }
-function taskEdit(p, id, phid) {
+function taskEdit(p: Project, id: string, phid: string) {
   if (!p.phases.length) throw Error('先に工程を追加してください');
   const old = p.tasks.find((x) => x.id === id),
     x = old ?? {
@@ -949,7 +984,7 @@ function taskEdit(p, id, phid) {
     };
   const phases =
     old && p.artifacts.some((a) => a.taskId === x.id)
-      ? p.phases.filter((ph) => ph.id === x.phaseId)
+      ? p.phases.filter((ph: Phase) => ph.id === x.phaseId)
       : p.phases;
   if (id && !old) throw Error('編集対象は最新版で削除されています。入力はJSONに退避できます。');
   return editor(
@@ -966,7 +1001,7 @@ function taskEdit(p, id, phid) {
         true,
       ),
     async (f) => {
-      const next = { ...x, ...Object.fromEntries(f), depends: f.getAll('depends') };
+      const next = { ...x, ...textFields(f), depends: f.getAll('depends').map(String) };
       await persist({
         ...p,
         tasks: old ? p.tasks.map((y) => (y.id === x.id ? next : y)) : [...p.tasks, next],
@@ -974,7 +1009,7 @@ function taskEdit(p, id, phid) {
     },
   );
 }
-function artifactEdit(p, id, phid) {
+function artifactEdit(p: Project, id: string, phid: string) {
   if (!p.phases.length) throw Error('先に工程を追加してください');
   const old = p.artifacts.find((a) => a.id === id),
     ph = p.phases.find((x) => x.id === (old?.phaseId || phid)) ?? p.phases[0],
@@ -987,7 +1022,7 @@ function artifactEdit(p, id, phid) {
       body: ph.outline
         ? `# ${ph.artifact}\n\n${ph.outline
             .split('／')
-            .map((s) => `## ${s}\n\n`)
+            .map((s: string) => `## ${s}\n\n`)
             .join('\n')}`
         : '',
       provider: 'local',
@@ -1017,7 +1052,7 @@ function artifactEdit(p, id, phid) {
         true,
       ),
     async (f) => {
-      const next = { ...x, ...Object.fromEntries(f), related: f.getAll('related') };
+      const next = { ...x, ...textFields(f), related: f.getAll('related').map(String) };
       await persist({
         ...p,
         artifacts: old ? p.artifacts.map((a) => (a.id === x.id ? next : a)) : [...p.artifacts, next],
@@ -1026,8 +1061,14 @@ function artifactEdit(p, id, phid) {
   );
 }
 
-const resetResult = (t) => ({ ...t, status: '未実施', actual: '', executedOn: '', defect: '' });
-const nextCode = (items, prefix) => {
+const resetResult = (t: Project['testCases'][number]) => ({
+  ...t,
+  status: '未実施',
+  actual: '',
+  executedOn: '',
+  defect: '',
+});
+const nextCode = (items: { code: string }[], prefix: string) => {
   let n = 1;
   while (items.some((x) => x.code === prefix + String(n).padStart(3, '0'))) n++;
   return prefix + String(n).padStart(3, '0');
@@ -1052,7 +1093,7 @@ function documentsPage() {
  ]
    .map(
      ([n, k]) =>
-       `<div class="doc-tile"><strong>${n}</strong><p class="muted">${E(p.testPlan[k] || '未設定（要確認）')}</p></div>`,
+       `<div class="doc-tile"><strong>${n}</strong><p class="muted">${E(p.testPlan[k as keyof Project['testPlan']] || '未設定（要確認）')}</p></div>`,
    )
    .join('')}</div></section>
  <section class="card space"><div class="page-head"><div><h2>テストケース・実施結果</h2><p class="muted">合格率は合格・不合格のみを分母にします。未実施・実施不能は別集計です。</p></div>${btn('＋ ケース', 'new-case', '', 'primary')}</div><div class="doc-grid metrics-test">${[
@@ -1087,15 +1128,16 @@ function reportCatalog() {
       '',
     )}</div><p class="muted space">図はMermaid形式で出力します。未入力の情報は推測せず、承認は手動です。</p></section>`;
 }
-function phaseDocumentPanel(ph) {
+function phaseDocumentPanel(ph: Phase) {
   const kinds = documentsForPhase(ph);
   return kinds.length
     ? `<div class="space"><h3>登録データから作る成果物</h3><div class="actions">${btn('必要なデータを登録', 'phase-data', ph.id, 'primary')}${ph.id === 'p1' ? btn('機能を登録', 'nav', 'documents') : ''}</div><div class="phase-doc-list">${kinds.map((k) => `<div class="list-row"><span>${E(documentKinds[k])}</span>${btn('自動生成', 'phase-document', k)}</div>`).join('')}</div></div>`
     : '';
 }
-function openPhaseData(id) {
-  const ph = p.phases.find((x) => x.id === id),
-    k = documentsForPhase(ph)[0],
+function openPhaseData(id: string) {
+  const ph = p.phases.find((x) => x.id === id);
+  if (!ph) return;
+  const k = documentsForPhase(ph)[0],
     group = reportDefs[k]?.[1];
   if (group === 'testing') {
     reportGroup = 'testing';
@@ -1106,7 +1148,7 @@ function openPhaseData(id) {
   recordKind = Object.keys(recordDefs).find((k) => recordDefs[k].group === dataGroup) || '';
   go('data');
 }
-function assertUnreferenced(target, id) {
+function assertUnreferenced(target: string, id: string) {
   const refs = referenceUsers(p, target, id);
   if (refs.length) throw Error('先に関連付けを解除してください：' + refs.join('、'));
 }
@@ -1146,16 +1188,16 @@ function dataPage() {
       .join('')}</div></section>`
   );
 }
-function projectInfoEdit(p) {
+function projectInfoEdit(p: Project) {
   return editor(
     'プロジェクト共通情報',
     projectFields
       .map(([k, l, t]) => (t === 'date' ? inp(k, l, p.projectInfo[k], 'date') : area(k, l, p.projectInfo[k])))
       .join(''),
-    (f) => persist({ ...p, projectInfo: { ...p.projectInfo, ...Object.fromEntries(f) } }),
+    (f) => persist({ ...p, projectInfo: { ...p.projectInfo, ...textFields(f) } }),
   );
 }
-function recordEdit(p, kind, id) {
+function recordEdit(p: Project, kind: string, id: string) {
   const d = recordDefs[kind];
   if (!d) throw Error('データ種別が不正です');
   const rows = recordList(p, kind),
@@ -1188,7 +1230,7 @@ function recordEdit(p, kind, id) {
         )
         .join(''),
     async (f) => {
-      const n = { ...x, ...Object.fromEntries(f) };
+      const n = { ...x, ...textFields(f) };
       await persist({
         ...p,
         records: { ...p.records, [kind]: old ? rows.map((r) => (r.id === id ? n : r)) : [...rows, n] },
@@ -1196,7 +1238,7 @@ function recordEdit(p, kind, id) {
     },
   );
 }
-function featureEdit(p, id) {
+function featureEdit(p: Project, id: string) {
   const old = p.features.find((x) => x.id === id),
     x = old ?? {
       id: uid(),
@@ -1217,8 +1259,10 @@ function featureEdit(p, id) {
       area('acceptance', '受入条件', x.acceptance) +
       select('priority', '優先度', simple(['高', '中', '低']), x.priority),
     async (f) => {
-      const n = { ...x, ...Object.fromEntries(f) };
-      const changed = old && ['name', 'actor', 'description', 'acceptance'].some((k) => old[k] !== n[k]);
+      const n = { ...x, ...textFields(f) };
+      const changed =
+        old &&
+        ['name', 'actor', 'description', 'acceptance'].some((k) => Reflect.get(old, k) !== Reflect.get(n, k));
       if (
         changed &&
         p.testCases.some((t) => t.featureId === id && t.status !== '未実施') &&
@@ -1233,7 +1277,7 @@ function featureEdit(p, id) {
     },
   );
 }
-function caseEdit(p, id) {
+function caseEdit(p: Project, id: string) {
   if (!p.features.length) throw Error('先に機能を登録してください');
   const old = p.testCases.find((t) => t.id === id),
     x = old ?? {
@@ -1266,11 +1310,13 @@ function caseEdit(p, id) {
       area('expected', '期待結果（必須）', x.expected) +
       inp('owner', '担当者', x.owner),
     async (f) => {
-      let n = { ...x, ...Object.fromEntries(f) };
+      let n = { ...x, ...textFields(f) };
       if (
         old &&
         old.status !== '未実施' &&
-        ['featureId', 'level', 'name', 'steps', 'expected'].some((k) => old[k] !== n[k])
+        ['featureId', 'level', 'name', 'steps', 'expected'].some(
+          (k) => Reflect.get(old, k) !== Reflect.get(n, k),
+        )
       ) {
         if (!confirm('ケース変更のため実施結果を未実施に戻しますか？')) throw Error('変更を中止しました');
         n = resetResult(n);
@@ -1282,7 +1328,7 @@ function caseEdit(p, id) {
     },
   );
 }
-function resultEdit(p, id) {
+function resultEdit(p: Project, id: string) {
   const t = p.testCases.find((x) => x.id === id);
   if (!t) throw Error('ケースがありません');
   return editor(
@@ -1293,29 +1339,29 @@ function resultEdit(p, id) {
       inp('executedOn', '実施日（実施時必須）', t.executedOn || dateOffset(0), 'date') +
       area('defect', '不具合ID・残課題・備考', t.defect),
     async (f) => {
-      let n = { ...t, ...Object.fromEntries(f) };
+      let n = { ...t, ...textFields(f) };
       if (n.status === '未実施') n = resetResult(n);
       await persist({ ...p, testCases: p.testCases.map((y) => (y.id === id ? n : y)) });
     },
   );
 }
-function planEdit(p) {
+function planEdit(p: Project) {
   return editor(
     'テスト計画の条件',
     area('environment', '環境・テストデータ', p.testPlan.environment) +
       area('approach', '実施方針・対象外', p.testPlan.approach) +
       area('criteria', '終了条件・残存不具合の扱い', p.testPlan.criteria),
-    (f) => persist({ ...p, testPlan: Object.fromEntries(f) }),
+    (f) => persist({ ...p, testPlan: { ...p.testPlan, ...textFields(f) } }),
   );
 }
-function generateEdit(p, kind, phaseId = '') {
+function generateEdit(p: Project, kind: string, phaseId = '') {
   if (!p.phases.length) throw Error('成果物として保存するには先に工程を追加してください。MD出力は可能です。');
   const name = documentKinds[kind],
     body = generateDocument(p, kind),
     preferred =
-      p.phases.find((ph) => ph.id === phaseId) ??
-      p.phases.find((ph) => ph.id === reportDefs[kind][2]) ??
-      p.phases.find((ph) => ph.artifact === name) ??
+      p.phases.find((ph: Phase) => ph.id === phaseId) ??
+      p.phases.find((ph: Phase) => ph.id === reportDefs[kind][2]) ??
+      p.phases.find((ph: Phase) => ph.artifact === name) ??
       p.phases[0];
   return editor(
     name + 'の自動生成',
@@ -1336,6 +1382,7 @@ function generateEdit(p, kind, phaseId = '') {
     async (f) => {
       const ph = p.phases.find((x) => x.id === f.get('phaseId')),
         old = p.artifacts.find((a) => a.id === f.get('replaceId'));
+      if (!ph) throw Error('保存先工程を選択してください');
       if (old) {
         if (old.phaseId !== ph.id) throw Error('更新する下書きと保存先工程を一致させてください');
         if (old.status !== '下書き' || old.provider !== 'local' || old.url)
@@ -1343,7 +1390,9 @@ function generateEdit(p, kind, phaseId = '') {
         if (!confirm('既存の下書き本文を置き換えますか？')) throw Error('更新を中止しました');
         await persist({
           ...p,
-          artifacts: p.artifacts.map((a) => (a.id === old.id ? { ...a, body: f.get('body') } : a)),
+          artifacts: p.artifacts.map((a) =>
+            a.id === old.id ? { ...a, body: String(f.get('body') ?? '') } : a,
+          ),
         });
       } else
         await persist({
@@ -1356,7 +1405,7 @@ function generateEdit(p, kind, phaseId = '') {
               taskId: '',
               name,
               status: '下書き',
-              body: f.get('body'),
+              body: String(f.get('body') ?? ''),
               provider: 'local',
               url: '',
               related: [],
@@ -1368,7 +1417,7 @@ function generateEdit(p, kind, phaseId = '') {
   );
 }
 
-const projectEditors = {
+const projectEditors: Record<string, (project: Project, ...args: string[]) => ReturnType<typeof editor>> = {
   phaseEdit,
   taskEdit,
   artifactEdit,
@@ -1379,17 +1428,17 @@ const projectEditors = {
   resultEdit,
   planEdit,
   generateEdit,
-  rename: (project) =>
-    editor('プロジェクト名', inp('name', '名称', project.name, 'text', true), (form) =>
-      persist({ ...project, name: form.get('name') }),
+  rename: (project: Project) =>
+    editor('プロジェクト名', inp('name', '名称', project.name, 'text', true), (form: FormData) =>
+      persist({ ...project, name: String(form.get('name') ?? '') }),
     ),
 };
 
-function openProjectEditor(kind, ...args) {
+function openProjectEditor(kind: string, ...args: string[]) {
   openDialog((project) => projectEditors[kind](project, ...args), { kind, args });
 }
 
-function download(name, data, type) {
+function download(name: string, data: string, type: string) {
   const url = URL.createObjectURL(new Blob([data], { type })),
     a = document.createElement('a');
   a.href = url;
@@ -1399,38 +1448,40 @@ function download(name, data, type) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-const filename = (s) => s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 80) || 'project';
+const filename = (s: string) => s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 80) || 'project';
 const conflictPanel = $('#dialogConflict');
 const conflictChoices = $('#conflictChoices');
 
-function draftControls(root = $('#dialogBody')) {
+function draftControls(root: ParentNode = $('#dialogBody')) {
   return new Map(
-    [...root.querySelectorAll('input[name], textarea[name], select[name]')].map((control) => [
+    [...root.querySelectorAll<DraftControl>('input[name], textarea[name], select[name]')].map((control) => [
       control.name,
       control,
     ]),
   );
 }
 
-function draftValues(controls) {
+function draftValues(controls: Map<string, DraftControl>) {
   return new Map(
     [...controls].map(([name, control]) => [
       name,
-      control.multiple ? [...control.selectedOptions].map((option) => option.value) : control.value,
+      control instanceof HTMLSelectElement && control.multiple
+        ? [...control.selectedOptions].map((option) => option.value)
+        : control.value,
     ]),
   );
 }
 
-function setDraftValue(control, value) {
+function setDraftValue(control: DraftControl, value: unknown) {
   if (!control.multiple) {
-    control.value = value;
+    control.value = String(value);
     return;
   }
-  const values = new Set(value);
-  for (const option of control.options) option.selected = values.has(option.value);
+  const values = new Set(Array.isArray(value) ? value : []);
+  for (const option of control.options ?? []) option.selected = values.has(option.value);
 }
 
-function canUseDraftValue(control, value) {
+function canUseDraftValue(control: DraftControl | undefined, value: unknown) {
   if (!control) return false;
   if (!control.options) return true;
   const options = new Set(
@@ -1439,9 +1490,9 @@ function canUseDraftValue(control, value) {
   return (Array.isArray(value) ? value : [value]).every((item) => options.has(item));
 }
 
-function draftPreview(control, value) {
+function draftPreview(control: DraftControl | null | undefined, value: unknown) {
   if (value === undefined) return '';
-  if (!control?.options) return Array.isArray(value) ? value.join('\n') : value;
+  if (!control?.options) return Array.isArray(value) ? value.join('\n') : String(value);
   const labels = new Map([...control.options].map((option) => [option.value, option.textContent]));
   return (Array.isArray(value) ? value : [value]).map((item) => labels.get(item) ?? item).join('\n');
 }
@@ -1449,31 +1500,31 @@ function draftPreview(control, value) {
 const draftStorageStatus = $('#conflictDraftStatus');
 let draftWrites = Promise.resolve();
 
-function draftFieldLabel(control, name) {
-  return control?.closest('label')?.firstChild?.textContent.trim() || name;
+function draftFieldLabel(control: DraftControl | undefined, name: string) {
+  return control?.closest('label')?.firstChild?.textContent?.trim() || name;
 }
 
 function draftSnapshot() {
   const controls = draftControls();
-  const fields = dialogDraft.recoveryFields ?? draftValues(controls);
+  const fields = requireDraft().recoveryFields ?? draftValues(controls);
   const labels =
-    dialogDraft.recoveryLabels ??
+    requireDraft().recoveryLabels ??
     new Map([...controls].map(([name, control]) => [name, draftFieldLabel(control, name)]));
   return {
     version: 1,
-    projectId: activeProject.id,
-    revision: activeProject.revision,
-    recipe: dialogDraft.recipe,
+    projectId: requireProject().id,
+    revision: requireProject().revision,
+    recipe: requireDraft().recipe,
     title: $('#dialogTitle').textContent,
-    projectName: dialogDraft.projectName,
+    projectName: requireDraft().projectName,
     page,
     selected,
-    needsLatest: dialogDraft.needsLatest,
-    base: [...dialogDraft.base],
+    needsLatest: requireDraft().needsLatest,
+    base: [...requireDraft().base],
     fields: [...fields],
     labels: [...labels],
-    conflicts: [...dialogDraft.conflicts],
-    decisions: [...dialogDraft.decisions],
+    conflicts: [...requireDraft().conflicts],
+    decisions: [...requireDraft().decisions],
   };
 }
 
@@ -1488,7 +1539,7 @@ function rememberConflictDraft() {
   draftWrites = draftWrites.then(async () => {
     if (dialogDraft !== state || state.generation !== generation) return;
     try {
-      await writeConflictDraft(conflictDraftSlot(true), secret, draftSnapshot());
+      await writeConflictDraft(conflictDraftSlot(true)!, secret, draftSnapshot());
       if (dialogDraft === state && state.generation === generation) {
         draftStorageStatus.textContent = 'このタブに下書きを保存しました。';
         window.removeEventListener('beforeunload', warnBeforeLosingDraft);
@@ -1513,7 +1564,7 @@ function clearConflictBackup() {
 }
 
 function showConflictPanel() {
-  $('#dialogLatest').href = '/?project=' + encodeURIComponent(activeProject.id);
+  $('#dialogLatest').href = '/?project=' + encodeURIComponent(requireProject().id);
   conflictPanel.hidden = false;
 }
 
@@ -1524,7 +1575,12 @@ function syncDraftActions() {
   $('#loadDialogLatest').disabled = submitting || !activeProject;
 }
 
-function addConflictChoice(name, comparison, currentControl, latest) {
+function addConflictChoice(
+  name: string,
+  comparison: Comparison,
+  currentControl: DraftControl | undefined,
+  latest: unknown,
+) {
   const { mine, label, mineText } = comparison;
   const fieldset = document.createElement('fieldset');
   fieldset.className = 'conflict-field';
@@ -1550,21 +1606,21 @@ function addConflictChoice(name, comparison, currentControl, latest) {
     choose.textContent = title + 'を使う';
     choose.disabled = useMine && !available;
     choose.addEventListener('click', () => {
-      if (!dialogDraft.conflicts.has(name) || submitting) return;
+      if (!requireDraft().conflicts.has(name) || submitting) return;
       if (currentControl) {
         currentControl.disabled = false;
         setDraftValue(currentControl, value);
       }
-      dialogDraft.conflicts.delete(name);
-      dialogDraft.decisions.set(name, useMine ? 'mine' : 'latest');
+      requireDraft().conflicts.delete(name);
+      requireDraft().decisions.set(name, useMine ? 'mine' : 'latest');
       fieldset.remove();
-      $('#dialogError').textContent = dialogDraft.conflicts.size
+      $('#dialogError').textContent = requireDraft().conflicts.size
         ? '変更が重なった項目ごとに、使う内容を選んでください。'
         : '選んだ内容を入力欄に反映しました。確認してから保存してください。';
       syncDraftActions();
       rememberConflictDraft();
       (
-        conflictChoices.querySelector('button:not(:disabled)') ||
+        conflictChoices.querySelector<HTMLButtonElement>('button:not(:disabled)') ||
         currentControl ||
         $('#editor [type=submit]')
       ).focus();
@@ -1591,12 +1647,15 @@ function addConflictChoice(name, comparison, currentControl, latest) {
   conflictChoices.append(fieldset);
 }
 
-function applyLatestDraft(latest, source) {
-  const fresh = dialogDraft.build(latest.data);
+function applyLatestDraft(
+  latest: ProjectEntry & { data: Project },
+  source: ReturnType<typeof draftSnapshot>,
+) {
+  const fresh = requireDraft().build(latest.data);
   const staged = document.createElement('template');
   staged.innerHTML = fresh.body;
   const draft = new Map(source.fields);
-  const priorConflicts = new Map<string, { mine: unknown; latest: unknown }>(source.conflicts);
+  const priorConflicts = new Map<string, Comparison>(source.conflicts);
   const decisions = new Map(source.decisions);
   const labels = new Map(source.labels);
   for (const [name, comparison] of priorConflicts) draft.set(name, comparison.mine);
@@ -1611,17 +1670,17 @@ function applyLatestDraft(latest, source) {
   );
   for (const [name, value] of values) {
     const control = controls.get(name);
-    if (canUseDraftValue(control, value)) setDraftValue(control, value);
+    if (control && canUseDraftValue(control, value)) setDraftValue(control, value);
     else if (value !== base.get(name)) conflicts.add(name);
   }
 
   activeProject = latest;
   p = latest.data;
   dialogSave = fresh.save;
-  dialogDraft.base = base;
-  dialogDraft.needsLatest = false;
-  dialogDraft.decisions = decisions;
-  dialogDraft.conflicts.clear();
+  requireDraft().base = base;
+  requireDraft().needsLatest = false;
+  requireDraft().decisions = decisions;
+  requireDraft().conflicts.clear();
   const oldControls = draftControls();
   $('#dialogTitle').textContent = fresh.title;
   $('#dialogBody').replaceChildren(staged.content);
@@ -1636,8 +1695,8 @@ function applyLatestDraft(latest, source) {
       label: labels.get(name) ?? draftFieldLabel(previous, name),
       mineText: previous?.options ? draftPreview(previous, mine) : undefined,
     };
-    dialogDraft.decisions.delete(name);
-    dialogDraft.conflicts.set(name, comparison);
+    requireDraft().decisions.delete(name);
+    requireDraft().conflicts.set(name, comparison);
     addConflictChoice(name, comparison, control, base.get(name));
   }
   $('#dialogError').textContent = conflicts.size
@@ -1652,23 +1711,26 @@ $('#loadDialogLatest').addEventListener('click', async () => {
   submitting = true;
   syncDraftActions();
   try {
-    const latest = await api('/api/projects/' + activeProject.id);
+    const latest = await api('/api/projects/' + requireProject().id);
     if (!['owner', 'editor'].includes(latest.role))
       throw Error('編集権限が変更されました。入力はJSONに退避できます。');
     applyLatestDraft(latest, draftSnapshot());
     rememberConflictDraft();
-  } catch (error) {
+  } catch (caught) {
+    const error = asError(caught);
     $('#dialogError').textContent = error.message;
   } finally {
     submitting = false;
     syncDraftActions();
   }
-  if (!dialogDraft.needsLatest) {
-    (conflictChoices.querySelector('button:not(:disabled)') || $('#editor [type=submit]')).focus();
+  if (!requireDraft().needsLatest) {
+    (
+      conflictChoices.querySelector<HTMLButtonElement>('button:not(:disabled)') || $('#editor [type=submit]')
+    ).focus();
   }
 });
 
-async function restoreConflictDraft(requested) {
+async function restoreConflictDraft(requested: string | null) {
   if (!workspace?.draftKey) return false;
   let snapshot;
   try {
@@ -1684,7 +1746,7 @@ async function restoreConflictDraft(requested) {
   )
     return false;
   const member = workspace.projects.find((project) => project.id === snapshot.projectId);
-  if (!['owner', 'editor'].includes(member?.role)) return false;
+  if (!['owner', 'editor'].includes(member?.role ?? '')) return false;
   let project;
   try {
     project = await api('/api/projects/' + snapshot.projectId);
@@ -1701,13 +1763,13 @@ async function restoreConflictDraft(requested) {
     openProjectEditor(kind, ...args);
     applyLatestDraft(project, snapshot);
     if (snapshot.needsLatest && project.revision === snapshot.revision) {
-      dialogDraft.needsLatest = true;
+      requireDraft().needsLatest = true;
       $('#dialogError').textContent = '保存が競合しました。最新版を読み込み、入力と照合してください。';
     }
   } catch {
-    const fields = new Map(snapshot.fields);
+    const fields = new Map<string, unknown>(snapshot.fields);
     for (const [name, comparison] of snapshot.conflicts) fields.set(name, comparison.mine);
-    const labels = new Map(snapshot.labels);
+    const labels = new Map<string, string>(snapshot.labels);
     openDialog(
       () =>
         editor(
@@ -1726,20 +1788,20 @@ async function restoreConflictDraft(requested) {
         ),
       snapshot.recipe,
     );
-    dialogDraft.recoveryFields = fields;
-    dialogDraft.recoveryLabels = labels;
+    requireDraft().recoveryFields = fields;
+    requireDraft().recoveryLabels = labels;
     $('#dialogError').textContent = '最新版で編集画面を開けませんでした。復元した入力はJSONに退避できます。';
   }
-  dialogDraft.projectName = snapshot.projectName;
-  dialogDraft.backupStarted = true;
+  requireDraft().projectName = snapshot.projectName;
+  requireDraft().backupStarted = true;
   showConflictPanel();
   draftStorageStatus.textContent = 'このタブの下書きを復元しました。';
   syncDraftActions();
-  if (!dialogDraft.recoveryFields) rememberConflictDraft();
+  if (!requireDraft().recoveryFields) rememberConflictDraft();
   return true;
 }
 
-function warnBeforeLosingDraft(event) {
+function warnBeforeLosingDraft(event: BeforeUnloadEvent) {
   event.preventDefault();
   event.returnValue = '';
 }
@@ -1764,10 +1826,10 @@ $('#dialog').addEventListener('close', () => {
 
 $('#downloadDialogDraft').addEventListener('click', () => {
   if (conflictPanel.hidden) return;
-  const draftFields = dialogDraft.recoveryFields ?? draftValues(draftControls());
+  const draftFields = requireDraft().recoveryFields ?? draftValues(draftControls());
   const fields = Object.fromEntries(draftFields);
-  for (const [name, comparison] of dialogDraft.conflicts) fields[name] = comparison.mine;
-  const draft = { project: dialogDraft.projectName, editor: $('#dialogTitle').textContent, fields };
+  for (const [name, comparison] of requireDraft().conflicts) fields[name] = comparison.mine;
+  const draft = { project: requireDraft().projectName, editor: $('#dialogTitle').textContent, fields };
   download(filename(draft.project) + '-draft.json', JSON.stringify(draft, null, 2), 'application/json');
 });
 
@@ -1777,25 +1839,27 @@ $('#editor').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (submitting || dialogDraft?.needsLatest || dialogDraft?.conflicts.size || dialogDraft?.recoveryFields)
     return;
-  const form = event.currentTarget;
+  const form = event.currentTarget as HTMLFormElement;
+  if (!dialogSave) return;
   submitting = true;
   syncDraftActions();
   try {
     await dialogSave(new FormData(form));
-    if (dialogDraft.backupStarted) {
+    if (requireDraft().backupStarted) {
       clearConflictBackup();
-      dialogDraft.backupStarted = false;
+      requireDraft().backupStarted = false;
     }
     $('#dialog').close();
-  } catch (error) {
+  } catch (caught) {
+    const error = asError(caught);
     if (error.projectSaveConflict && activeProject && $('#dialog').open) {
-      dialogDraft.needsLatest = true;
+      requireDraft().needsLatest = true;
       $('#dialogError').textContent = '保存が競合しました。最新版を読み込み、入力と照合してください。';
       showConflictPanel();
       window.addEventListener('beforeunload', warnBeforeLosingDraft);
       rememberConflictDraft();
     } else {
-      if (error.status === 401 && !conflictPanel.hidden) dialogDraft.needsLatest = true;
+      if (error.status === 401 && !conflictPanel.hidden) requireDraft().needsLatest = true;
       $('#dialogError').textContent = error.message;
     }
   } finally {
@@ -1804,7 +1868,7 @@ $('#editor').addEventListener('submit', async (event) => {
   }
 });
 $('#importFile').addEventListener('change', async (event) => {
-  const file = event.target.files[0];
+  const file = (event.target as HTMLInputElement).files?.[0];
   if (!file || submitting || busy) return;
   submitting = true;
   try {
@@ -1815,10 +1879,11 @@ $('#importFile').addEventListener('change', async (event) => {
       await persist(data, true);
       go('dashboard');
     }
-  } catch (error) {
+  } catch (caught) {
+    const error = asError(caught);
     alert('読み込み失敗：' + error.message);
   } finally {
-    event.target.value = '';
+    (event.target as HTMLInputElement).value = '';
     submitting = false;
   }
 });
@@ -1831,8 +1896,8 @@ document.addEventListener('change', (e) => {
 document.addEventListener('click', async (e) => {
   const b = (e.target as Element).closest<HTMLElement>('[data-action]');
   if (!b || busy || submitting) return;
-  const a = b.dataset.action,
-    id = b.dataset.id;
+  const a = b.dataset.action ?? '',
+    id = b.dataset.id ?? '';
   try {
     if (a === 'new-project' || a === 'save-process-template' || a === 'delete-process-template') {
       busy = true;
@@ -1891,7 +1956,7 @@ document.addEventListener('click', async (e) => {
         openProjectEditor('generateEdit', id);
         break;
       case 'phase-document':
-        openProjectEditor('generateEdit', id, selected);
+        openProjectEditor('generateEdit', id, selected ?? '');
         break;
       case 'report-group':
         reportGroup = id;
@@ -1992,10 +2057,10 @@ document.addEventListener('click', async (e) => {
         break;
     }
   } catch (err) {
-    alert(err.message);
+    alert(asError(err).message);
   }
 });
-async function handleWorkspaceAction(action, id) {
+async function handleWorkspaceAction(action: string, id: string) {
   switch (action) {
     case 'workspace':
       return showWorkspace();
@@ -2030,14 +2095,19 @@ async function handleWorkspaceAction(action, id) {
               managedRoles().map((role) => [role, roleName(role)]),
               'viewer',
             ),
-          async (form) => {
-            await api('/api/projects/' + activeProject.id + '/invitations', 'POST', Object.fromEntries(form));
+          async (form: FormData) => {
+            await api(
+              '/api/projects/' + requireProject().id + '/invitations',
+              'POST',
+              Object.fromEntries(form),
+            );
             await showSharing();
           },
         ),
       );
     case 'shared-role': {
-      const member = sharing.members.find((item) => item.id === id);
+      const member = requireSharing().members.find((item) => item.id === id);
+      if (!member) throw Error('メンバーが見つかりません');
       return openDialog(() =>
         editor(
           'メンバーの権限を変更',
@@ -2050,8 +2120,8 @@ async function handleWorkspaceAction(action, id) {
               managedRoles().map((role) => [role, roleName(role)]),
               member.role,
             ),
-          async (form) => {
-            await api('/api/projects/' + activeProject.id + '/members/' + id, 'PATCH', {
+          async (form: FormData) => {
+            await api('/api/projects/' + requireProject().id + '/members/' + id, 'PATCH', {
               role: form.get('role'),
             });
             await showSharing();
@@ -2063,7 +2133,7 @@ async function handleWorkspaceAction(action, id) {
     case 'shared-revoke': {
       const resource = action === 'shared-remove' ? 'members' : 'invitations';
       if (!confirm(action === 'shared-remove' ? '共有を解除しますか？' : '招待を取り消しますか？')) return;
-      await api('/api/projects/' + activeProject.id + '/' + resource + '/' + id, 'DELETE');
+      await api('/api/projects/' + requireProject().id + '/' + resource + '/' + id, 'DELETE');
       return showSharing();
     }
   }
@@ -2084,3 +2154,20 @@ if (sharedMode) {
   $('#main').textContent = '読み込み中';
   openSharedHome().catch((error) => alert(error.message));
 } else render();
+
+function asError(value: unknown): Error & { status?: number; projectSaveConflict?: boolean } {
+  return value instanceof Error ? value : new Error(String(value));
+}
+
+function requireDraft() {
+  if (!dialogDraft) throw Error('編集画面を開き直してください。');
+  return dialogDraft;
+}
+function requireProject() {
+  if (!activeProject) throw Error('プロジェクトを開き直してください。');
+  return activeProject;
+}
+function requireSharing() {
+  if (!sharing) throw Error('共有設定を開き直してください。');
+  return sharing;
+}

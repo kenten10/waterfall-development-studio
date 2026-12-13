@@ -5,15 +5,15 @@ import { maxProjectJsonBytes, template } from '../src/core.mjs';
 try {
   process.loadEnvFile();
 } catch (error) {
-  if (error.code !== 'ENOENT') throw error;
+  if (!(error instanceof Error && 'code' in error) || error.code !== 'ENOENT') throw error;
 }
 const base = new URL('http://127.0.0.1:' + (process.env.WORKBENCH_PORT || '4173'));
 const identity = new URL('http://127.0.0.1:' + (process.env.WORKBENCH_IDENTITY_PORT || '4189'));
-const password = process.env.WORKBENCH_DEV_PASSWORD;
+const password = process.env.WORKBENCH_DEV_PASSWORD!;
 assert.ok(password, 'WORKBENCH_DEV_PASSWORD is required for the local integration test');
 
 function browser(cookies = new Map()) {
-  const session = async (url, options: RequestInit = {}) => {
+  const session = async (url: string | URL, options: RequestInit = {}) => {
     const destination = new URL(url, base);
     assert.ok([base.origin, identity.origin].includes(destination.origin));
     const jar = cookies.get(destination.origin) ?? new Map();
@@ -32,12 +32,12 @@ function browser(cookies = new Map()) {
   return session;
 }
 
-async function login(name) {
+async function login(name: string) {
   const session = browser();
   const start = await session('/auth/login');
   assert.equal(start.status, 303);
-  assert.match(start.headers.get('set-cookie'), /HttpOnly; SameSite=Lax/);
-  const loginUrl = new URL(start.headers.get('location'));
+  assert.match(start.headers.get('set-cookie')!, /HttpOnly; SameSite=Lax/);
+  const loginUrl = new URL(start.headers.get('location')!);
   assert.equal(loginUrl.origin, identity.origin);
   assert.equal(loginUrl.searchParams.get('code_challenge_method'), 'S256');
   const form = await session(loginUrl);
@@ -51,20 +51,27 @@ async function login(name) {
     body: new URLSearchParams({ username: name, password }),
   });
   assert.equal(signedIn.status, 302, 'Identity provider accepted credentials');
-  assert.equal(new URL(signedIn.headers.get('location')).origin, base.origin);
-  const callback = await session(signedIn.headers.get('location'));
+  assert.equal(new URL(signedIn.headers.get('location')!).origin, base.origin);
+  const callback = await session(signedIn.headers.get('location')!);
   assert.equal(callback.status, 303, 'OIDC callback created an application session');
   assert.match(callback.headers.getSetCookie()[0], /HttpOnly; SameSite=Lax/);
   return session;
 }
 
-async function call(session, path, status, method = 'GET', body?: unknown, origin = base.origin) {
-  const headers = { Origin: origin };
+async function call(
+  session: ReturnType<typeof browser>,
+  path: string,
+  status: number,
+  method = 'GET',
+  body?: unknown,
+  origin = base.origin,
+) {
+  const headers: Record<string, string> = { Origin: origin };
   if (body) headers['Content-Type'] = 'application/json';
-  const response = await session(path, { method, headers, body: body && JSON.stringify(body) });
+  const response = await session(path, { method, headers, body: JSON.stringify(body) });
   assert.equal(response.status, status, method + ' ' + path);
   const data = await response.json();
-  if (status < 300) assert.match(response.headers.get('cache-control'), /no-store/);
+  if (status < 300) assert.match(response.headers.get('cache-control')!, /no-store/);
   return data;
 }
 
@@ -95,13 +102,21 @@ test('Composeの4ユーザーでOIDC、招待、プロジェクト隔離、書�
   assert.equal(saved.role, 'owner');
   assert.equal(saved.data.name, name);
   assert.equal(saved.revision, 1);
-  assert.ok(!(await call(owner, '/api/workspace', 200)).projects.some((item) => item.id === other.id));
+  assert.ok(
+    !(await call(owner, '/api/workspace', 200)).projects.some(
+      (item: Record<string, string>) => item.id === other.id,
+    ),
+  );
   await call(owner, '/api/projects/' + other.id, 404);
-  assert.ok(!(await call(outsider, '/api/workspace', 200)).projects.some((item) => item.id === id));
+  assert.ok(
+    !(await call(outsider, '/api/workspace', 200)).projects.some(
+      (item: Record<string, string>) => item.id === id,
+    ),
+  );
   await call(outsider, project, 404);
   await call(outsider, project, 404, 'PUT', { data: saved.data, revision: 1 });
   await call(owner, project, 403, 'PUT', { data: saved.data, revision: 1 }, 'https://example.test');
-  const invite = async (who, role) =>
+  const invite = async (who: string, role: string) =>
     call(owner, project + '/invitations', 201, 'POST', { email: who + '@example.test', role });
   const editorInvite = await invite('editor', 'editor');
   const viewerInvite = await invite('viewer', 'viewer');
@@ -109,10 +124,14 @@ test('Composeの4ユーザーでOIDC、招待、プロジェクト隔離、書�
   await call(owner, project + '/invitations/' + cancelled.id, 200, 'DELETE');
   await call(outsider, '/api/invitations/' + cancelled.id + '/accept', 404, 'POST');
   assert.ok(
-    !(await call(outsider, '/api/workspace', 200)).invitations.some((item) => item.id === editorInvite.id),
+    !(await call(outsider, '/api/workspace', 200)).invitations.some(
+      (item: Record<string, string>) => item.id === editorInvite.id,
+    ),
   );
   assert.ok(
-    (await call(editor, '/api/workspace', 200)).invitations.some((item) => item.id === editorInvite.id),
+    (await call(editor, '/api/workspace', 200)).invitations.some(
+      (item: Record<string, string>) => item.id === editorInvite.id,
+    ),
   );
   await call(outsider, '/api/invitations/' + editorInvite.id + '/accept', 404, 'POST');
   await call(editor, '/api/invitations/' + editorInvite.id + '/accept', 200, 'POST');
@@ -148,7 +167,7 @@ test('Composeの4ユーザーでOIDC、招待、プロジェクト隔離、書�
   assert.equal(afterConflict.revision, 3);
   assert.equal(afterConflict.data.name, concurrentNames[winner]);
   const { members } = await call(owner, project + '/sharing', 200);
-  const member = members.find((row) => row.email === 'editor@example.test');
+  const member = members.find((row: Record<string, string>) => row.email === 'editor@example.test');
   await call(owner, project + '/members/' + member.id, 200, 'DELETE');
   await call(editor, project, 404);
   await call(editor, project, 404, 'PUT', { data: changes, revision: 3 });
@@ -167,19 +186,25 @@ test('プロジェクト管理者の任命と解除、権限変更の範囲を�
   const project = '/api/projects/' + id;
   const { id: otherId } = await call(outsider, '/api/projects', 201, 'POST', { data: template('blank') });
   const other = '/api/projects/' + otherId;
-  const invite = (session, path, email, role, status = 201) =>
-    call(session, path + '/invitations', status, 'POST', { email, role });
-  const accept = (session, invitation) =>
+  const invite = (
+    session: ReturnType<typeof browser>,
+    path: string,
+    email: string,
+    role: string,
+    status = 201,
+  ) => call(session, path + '/invitations', status, 'POST', { email, role });
+  const accept = (session: ReturnType<typeof browser>, invitation: { id: string }) =>
     call(session, '/api/invitations/' + invitation.id + '/accept', 200, 'POST');
   await accept(editor, await invite(owner, project, 'editor@example.test', 'editor'));
   await accept(editor, await invite(outsider, other, 'editor@example.test', 'viewer'));
-  const getSharing = (session) => call(session, project + '/sharing', 200);
+  const getSharing = (session: ReturnType<typeof browser>) => call(session, project + '/sharing', 200);
   const { members } = await getSharing(owner);
-  const memberPath = (list, email) =>
-    project + '/members/' + list.find((member) => member.email === email).id;
+  const memberPath = (list: { id: string; email: string }[], email: string) =>
+    project + '/members/' + list.find((member) => member.email === email)!.id;
   const ownerPath = memberPath(members, 'owner@example.test');
   const editorPath = memberPath(members, 'editor@example.test');
-  const changeRole = (session, path, status, role) => call(session, path, status, 'PATCH', { role });
+  const changeRole = (session: ReturnType<typeof browser>, path: string, status: number, role: string) =>
+    call(session, path, status, 'PATCH', { role });
   await changeRole(editor, editorPath, 403, 'admin');
   await changeRole(outsider, editorPath, 404, 'admin');
   await changeRole(owner, editorPath, 400, 'owner');
@@ -292,7 +317,7 @@ test('作成者だけが自分の工程テンプレートを使え、未選択�
   for (const [username, role, member] of [
     ['editor', 'editor', editor],
     ['viewer', 'viewer', viewer],
-  ]) {
+  ] as const) {
     const invite = await call(owner, '/api/projects/' + source.id + '/invitations', 201, 'POST', {
       email: username + '@example.test',
       role,
@@ -303,9 +328,13 @@ test('作成者だけが自分の工程テンプレートを使え、未選択�
   const saved = await call(editor, path, 201, 'POST', { name, projectId: source.id });
   assert.equal(saved.phaseCount, 12);
   await call(editor, path, 409, 'POST', { name, projectId: source.id });
-  const workspace = (session) => call(session, '/api/workspace', 200);
-  assert.ok((await workspace(editor)).processTemplates.some((item) => item.id === saved.id));
-  assert.ok(!(await workspace(owner)).processTemplates.some((item) => item.id === saved.id));
+  const workspace = (session: ReturnType<typeof browser>) => call(session, '/api/workspace', 200);
+  assert.ok(
+    (await workspace(editor)).processTemplates.some((item: Record<string, string>) => item.id === saved.id),
+  );
+  assert.ok(
+    !(await workspace(owner)).processTemplates.some((item: Record<string, string>) => item.id === saved.id),
+  );
   const newProject = { name: '工程を再利用', templateId: saved.id };
   await call(owner, '/api/projects', 404, 'POST', newProject);
   await call(owner, path + '/' + saved.id, 404, 'DELETE');

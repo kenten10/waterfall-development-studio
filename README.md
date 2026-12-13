@@ -78,7 +78,7 @@ Docker版のHTTP配信はCSPでスクリプトを同一配信元に限定し、�
 
 ## 構成
 
-TypeScript（.mts）で実装しています。npm run compile で型検査を行い、実行用のESモジュールを out/ に生成します。
+TypeScript（.mts、.tsx）のstrictモードを使います。ホームの開発ロードマップはReact、HTTP配信と共有APIの受付はNestJSが担当します。ブラウザ用コードはesbuildでまとめます。npm run compile で型検査を行い、実行用のESモジュールを out/ に生成します。
 
 `src/core.mts` はデータモデル・検証・集計、`src/app.mts` はUI・保存処理、`tests/` は回帰テスト、`docs/` は設計とロードマップです。
 
