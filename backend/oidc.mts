@@ -61,7 +61,13 @@ export function makeAuth(pool: import('pg').Pool, origin: URL, issuer: URL, env:
     res.writeHead(303, { Location: String(location), 'Set-Cookie': cookies });
     res.end();
   }
+  const sessionTag = (token: string) => hash('wds-session-v1:' + token);
   return {
+    matchesSession(req: IncomingMessage) {
+      const expected = req.headers['x-wds-session'];
+      const token = readCookie(req, sessionName);
+      return expected === undefined || (validToken(token) && expected === sessionTag(token));
+    },
     async begin(res: ServerResponse) {
       const configurationValue = await configuration();
       const browser = randomToken();
@@ -149,7 +155,13 @@ export function makeAuth(pool: import('pg').Pool, origin: URL, issuer: URL, env:
         'SELECT a.id,a.email FROM sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=$1 AND s.expires>now()',
         [hash(token)],
       );
-      return account ? { ...account, draftKey: hash('waterfall-conflict-draft-v1:' + token) } : null;
+      return account
+        ? {
+            ...account,
+            sessionTag: sessionTag(token),
+            draftKey: hash('waterfall-conflict-draft-v1:' + token),
+          }
+        : null;
     },
     async logout(req: IncomingMessage, res: ServerResponse) {
       const token = readCookie(req, sessionName);

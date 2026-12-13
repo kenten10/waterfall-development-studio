@@ -1,3 +1,7 @@
+export const projectWriters = ['owner', 'admin', 'editor'];
+export function canWriteProject(role?: string) {
+  return projectWriters.includes(role ?? '');
+}
 export const VERSION = 1;
 export const maxProjectJsonBytes = 24 * 1024 * 1024;
 export const builtInProcessTemplates = [
