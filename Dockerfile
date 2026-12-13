@@ -2,7 +2,9 @@ FROM node:24-bookworm-slim AS dependencies
 
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts
+RUN npm ci --ignore-scripts
+COPY . .
+RUN npm test && npm run build && npm prune --omit=dev --ignore-scripts
 
 FROM node:24-bookworm-slim
 
@@ -13,9 +15,9 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=dependencies /app/node_modules ./node_modules
-COPY LICENSE server.mjs ./
-COPY backend/ ./backend/
-COPY src/ ./src/
+COPY --from=dependencies /app/out/LICENSE /app/out/server.mjs ./
+COPY --from=dependencies /app/out/backend/ ./backend/
+COPY --from=dependencies /app/out/src/ ./src/
 
 ENV HOST=0.0.0.0 PORT=4173
 USER node
