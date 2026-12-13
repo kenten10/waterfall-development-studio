@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mergeDraftFields } from '../src/core.mjs';
 
-const fields = (value) => new Map(Object.entries(value));
+const fields = (value: Record<string, unknown>) => new Map(Object.entries(value));
 
 test('変更した側の値を引き継ぎ、両者で異なる値に変更した項目だけを比較する', () => {
   const base = fields({

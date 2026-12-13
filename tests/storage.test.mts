@@ -7,7 +7,12 @@ import { template, validate } from '../src/core.mjs';
 const app = await readFile(new URL('../src/app.mjs', import.meta.url), 'utf8');
 const saveFunction = app.slice(app.indexOf('async function save('), app.indexOf('function go('));
 
-function tab(project, snapshot, storage, navigator = {}) {
+function tab(
+  project: ReturnType<typeof template>,
+  snapshot: string | null,
+  storage: Pick<Storage, 'getItem' | 'setItem'>,
+  navigator = {},
+) {
   const context = {
     p: project,
     savedData: snapshot,
@@ -45,16 +50,16 @@ test('保存失敗では現在のプロジェクトを維持し、明示的な�
   await assert.rejects(context.save(original), /読み込みに失敗/);
   assert.equal(stored, '破損JSON');
   await context.save({ ...original, name: '復元' }, true);
-  assert.equal(JSON.parse(stored).name, '復元');
+  assert.equal(JSON.parse(stored!).name, '復元');
   assert.equal(context.loadError, '');
 });
 
 test('別タブの保存済み変更を古いタブから上書きできない', async () => {
   const original = template();
-  let stored = null;
+  let stored: string | null = null;
   const storage = {
     getItem: () => stored,
-    setItem: (_, value) => {
+    setItem: (_: string, value: string) => {
       stored = value;
     },
   };
@@ -63,11 +68,11 @@ test('別タブの保存済み変更を古いタブから上書きできない',
   await first.save({ ...original, name: '一つ目' });
   await assert.rejects(second.save({ ...original, name: '二つ目' }), /別のタブ/);
   await assert.rejects(second.save({ ...original, name: '復元' }, true), /別のタブ/);
-  assert.equal(JSON.parse(stored).name, '一つ目');
+  assert.equal(JSON.parse(stored!).name, '一つ目');
   assert.strictEqual(second.p, original);
-  const reopened = tab(JSON.parse(stored), stored, storage);
+  const reopened = tab(JSON.parse(stored!), stored, storage);
   await reopened.save({ ...reopened.p, name: '開き直して保存' });
-  assert.equal(JSON.parse(stored).name, '開き直して保存');
+  assert.equal(JSON.parse(stored!).name, '開き直して保存');
 });
 
 test('Web Locks対応時は同時に保存しても確定する書き込みは一件', async () => {
@@ -75,18 +80,18 @@ test('Web Locks対応時は同時に保存しても確定する書き込みは�
   let stored = JSON.stringify(original);
   const storage = {
     getItem: () => stored,
-    setItem: (_, value) => {
+    setItem: (_: string, value: string) => {
       stored = value;
     },
   };
-  let resolve;
-  let pending = new Promise((release) => {
+  let resolve!: () => void;
+  let pending = new Promise<void>((release) => {
     resolve = release;
   });
   let requests = 0;
   const navigator = {
     locks: {
-      request(name, write) {
+      request(name: string, write: () => Promise<void>) {
         assert.equal(name, 'test');
         requests++;
         const operation = pending.then(write);
@@ -102,11 +107,11 @@ test('Web Locks対応時は同時に保存しても確定する書き込みは�
     second.save({ ...original, name: '競合した保存' }),
   ]);
   assert.equal(requests, 2);
-  assert.equal(JSON.parse(stored).name, original.name);
+  assert.equal(JSON.parse(stored!).name, original.name);
   resolve();
   const results = await resultsPromise;
   assert.equal(results[0].status, 'fulfilled');
   assert.equal(results[1].status, 'rejected');
   assert.match(results[1].reason?.message, /別のタブ/);
-  assert.equal(JSON.parse(stored).name, '先行保存');
+  assert.equal(JSON.parse(stored!).name, '先行保存');
 });

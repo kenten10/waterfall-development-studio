@@ -4,7 +4,7 @@ import * as oidc from 'openid-client';
 
 const randomToken = () => randomBytes(32).toString('base64url');
 export const hash = (token: string) => createHash('sha256').update(token).digest('hex');
-const validToken = (token) => /^[A-Za-z0-9_-]{43}$/.test(token ?? '');
+const validToken = (token: string | undefined): token is string => /^[A-Za-z0-9_-]{43}$/.test(token ?? '');
 const readCookie = (req: IncomingMessage, name: string) => {
   const prefix = name + '=';
   return (req.headers.cookie ?? '')
@@ -34,13 +34,13 @@ export function makeAuth(pool: import('pg').Pool, origin: URL, issuer: URL, env:
   if (!clientId || (!dev && !env.OIDC_CLIENT_SECRET)) throw Error('OIDC client is not configured');
   const sessionName = dev ? 'wb_session_' + origin.port : '__Host-wb_session';
   const attemptName = dev ? 'wb_login_' + origin.port : '__Host-wb_login';
-  const cookie = (name, value, seconds) =>
+  const cookie = (name: string, value: string, seconds: number) =>
     name + '=' + value + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + seconds + (dev ? '' : '; Secure');
   const callback = new URL('/auth/callback', origin);
-  let configPromise: Promise<oidc.Configuration>;
+  let configPromise: Promise<oidc.Configuration> | undefined;
   function configuration() {
     configPromise ??= oidc
-      .discovery(issuer, clientId, env.OIDC_CLIENT_SECRET, undefined, {
+      .discovery(issuer, clientId!, env.OIDC_CLIENT_SECRET, undefined, {
         execute: dev
           ? [oidc.allowInsecureRequests, oidc.enableNonRepudiationChecks]
           : [oidc.enableNonRepudiationChecks],

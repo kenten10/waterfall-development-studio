@@ -10,7 +10,7 @@ import {
   removeRecord,
   documentsForPhase,
 } from '../src/core.mjs';
-const add = (p, k, fields = {}) => {
+const add = (p: ReturnType<typeof template>, k: string, fields = {}) => {
   const d = recordDefs[k];
   const r = {
     id: k + String(p.records[k].length + 1),
@@ -24,8 +24,8 @@ const add = (p, k, fields = {}) => {
 };
 test('v0.1.2データから共通データへ移行・既存情報保持', () => {
   const p = template('v', true);
-  delete p.projectInfo;
-  delete p.records;
+  delete (p as Partial<typeof p>).projectInfo;
+  delete (p as Partial<typeof p>).records;
   const q = validate(p);
   assert.equal(q.projectInfo.purpose, '');
   assert.deepEqual(q.records.screens, []);
@@ -92,6 +92,7 @@ test('週次報告は期限と今後7日間を区別し過去実績を推測し�
 test('工程順序変更・改名後も成果物定義を維持', () => {
   const p = template();
   const ph = p.phases.find((x) => x.id === 'p2');
+  assert.ok(ph);
   ph.name = '外部仕様';
   p.phases.reverse();
   assert.ok(documentsForPhase(ph).includes('basic'));

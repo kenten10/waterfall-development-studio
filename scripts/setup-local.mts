@@ -7,6 +7,6 @@ try {
   await writeFile(new URL('../../.env', import.meta.url), env, { flag: 'wx', mode: 0o600 });
   console.log('ローカル用の設定を .env に作成しました。');
 } catch (error) {
-  if (error.code !== 'EEXIST') throw error;
+  if (!(error instanceof Error && 'code' in error) || error.code !== 'EEXIST') throw error;
   console.log('既存の .env を使います。');
 }

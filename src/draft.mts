@@ -60,7 +60,7 @@ async function draftRecord<T>(mode: IDBTransactionMode, operation: (store: IDBOb
 }
 
 function draftEncryptionKey(secret: string) {
-  const bytes = Uint8Array.from(secret.match(/../g), (part) => Number.parseInt(part, 16));
+  const bytes = Uint8Array.from(secret.match(/../g) ?? [], (part) => Number.parseInt(part, 16));
   return crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 
@@ -88,7 +88,7 @@ export async function readConflictDraft(slot: string, secret: string) {
     const payload = await crypto.subtle.decrypt(algorithm, await draftEncryptionKey(secret), record.payload);
     return JSON.parse(new TextDecoder().decode(payload));
   } catch (error) {
-    if (error.name === 'OperationError') return null;
+    if (error instanceof Error && error.name === 'OperationError') return null;
     throw error;
   }
 }

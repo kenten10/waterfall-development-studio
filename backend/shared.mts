@@ -54,7 +54,7 @@ async function readJson(req: import('node:http').IncomingMessage, limit = maxBod
   }
   reject(400, 'JSONの形式が不正です。');
 }
-function projectData(value) {
+function projectData(value: unknown) {
   let data;
   let serialized;
   try {
@@ -97,7 +97,7 @@ function allowProjectTransferTime(db: import('pg').PoolClient) {
 }
 
 export async function createSharedApp(env: NodeJS.ProcessEnv) {
-  const origin = new URL(env.WORKBENCH_ORIGIN);
+  const origin = new URL(env.WORKBENCH_ORIGIN ?? '');
   if (origin.href !== origin.origin + '/') throw Error('WORKBENCH_ORIGIN must be an origin');
   const pool = new Pool({
     connectionString: env.DATABASE_URL,
@@ -122,7 +122,7 @@ export async function createSharedApp(env: NodeJS.ProcessEnv) {
       db.release();
     }
   }
-  const auth = makeAuth(pool, origin, new URL(env.OIDC_ISSUER), env);
+  const auth = makeAuth(pool, origin, new URL(env.OIDC_ISSUER ?? ''), env);
   await transaction(async (db) => {
     await db.query('SELECT pg_advisory_xact_lock(1475551334)');
     await db.query(await readFile(new URL('./schema.sql', import.meta.url), 'utf8'));
@@ -165,7 +165,7 @@ export async function createSharedApp(env: NodeJS.ProcessEnv) {
         );
         locked = rows[0];
       } catch (error) {
-        if (failOnBusy && error.code === '55P03') {
+        if (failOnBusy && error instanceof Error && 'code' in error && error.code === '55P03') {
           reject(409, '別の処理がこのプロジェクトを更新中です。完了後に開き直してください。');
         }
         throw error;
@@ -252,7 +252,7 @@ export async function createSharedApp(env: NodeJS.ProcessEnv) {
         try {
           name = processTemplateName(body.name);
         } catch (error) {
-          reject(400, error.message);
+          reject(400, error instanceof Error ? error.message : '入力が不正です');
         }
         if (
           unsupportedJsonbCharacter.test(name) ||
@@ -457,8 +457,11 @@ export async function createSharedApp(env: NodeJS.ProcessEnv) {
       }
       reject(404, 'ページが見つかりません。');
     } catch (error) {
-      if (!(error instanceof RequestError))
-        console.error('Shared request failed', 'code' in error ? error.code : error.name);
+      if (!(error instanceof RequestError)) {
+        console.error('Shared request failed', error instanceof Error ? error.name : 'Unknown');
+        if (!res.headersSent && !res.destroyed) send(res, 500, { error: '処理に失敗しました。' });
+        return;
+      }
       if (!res.headersSent && !res.destroyed) {
         if (error.status === 413) res.setHeader('Connection', 'close');
         send(res, error.status ?? 500, { error: error.status ? error.message : '処理に失敗しました。' });

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { template, validate, generateDocument, testSummary } from '../src/core.mjs';
 test('旧版バックアップを移行し既存成果物を保持', () => {
   const p = template();
-  delete p.features;
-  delete p.testCases;
-  delete p.testPlan;
+  delete (p as Partial<typeof p>).features;
+  delete (p as Partial<typeof p>).testCases;
+  delete (p as Partial<typeof p>).testPlan;
   const q = validate(p);
   assert.deepEqual(q.artifacts, p.artifacts);
   assert.deepEqual(q.features, []);

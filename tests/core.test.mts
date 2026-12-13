@@ -36,7 +36,7 @@ test('工程テンプレート未選択では空で開始し、保存済み工�
     reversed.map((phase) => phase.id),
   );
   assert.equal(Object.hasOwn(created.phases[0], 'projectOnly'), false);
-  assert.equal(created.phases.find((phase) => phase.id === 'p7').verifies[0], 'p2');
+  assert.equal(created.phases.find((phase) => phase.id === 'p7')!.verifies[0], 'p2');
   assert.deepEqual(created.tasks, []);
   assert.deepEqual(created.artifacts, []);
   assert.deepEqual(created.features, []);
@@ -49,7 +49,7 @@ test('長い依存チェーンをスタックオーバーフローなしで検�
     depends: i ? [String(i - 1)] : [],
   })).reverse();
   assert.equal(cycle(chain), false);
-  chain.at(-1).depends = [chain[0].id];
+  chain.at(-1)!.depends = [chain[0].id];
   assert.equal(cycle(chain), true);
 });
 test('過大なインポートを重い検証の前に拒否する', () => {
@@ -61,8 +61,8 @@ test('全テンプレートが妥当でV字モデルは4組の検証関係を持
   for (const type of ['v', 'linear', 'blank']) validate(template(type));
   const p = template('v');
   assert.equal(p.phases.flatMap((x) => x.verifies).length, 4);
-  assert.deepEqual(p.phases.find((x) => x.id === 'p4').depends, ['p1']);
-  assert.deepEqual(p.phases.find((x) => x.id === 'p5').depends, ['p3']);
+  assert.deepEqual(p.phases.find((x) => x.id === 'p4')!.depends, ['p1']);
+  assert.deepEqual(p.phases.find((x) => x.id === 'p5')!.depends, ['p3']);
 });
 test('表示順変更は依存関係を破壊しない', () => {
   const p = template();
@@ -162,7 +162,7 @@ test('現在工程・並行着手可能・次工程を区別', () => {
     f.next.map((r) => r.id),
     ['p3'],
   );
-  assert.equal(f.rows.find((r) => r.id === 'p5').role, 'waiting');
+  assert.equal(f.rows.find((r) => r.id === 'p5')!.role, 'waiting');
 });
 test('並べ替えと実行依存は独立', () => {
   const p = template('v', true);
@@ -185,7 +185,7 @@ test('未着手プロジェクト、完了後、複数進行中', () => {
   for (const a of p.artifacts) a.status = '承認済';
   assert.ok(phaseFlow(p).rows.every((r) => r.role === 'done'));
   const q = template('v', true);
-  q.tasks.find((t) => t.phaseId === 'p4').status = '進行中';
+  q.tasks.find((t) => t.phaseId === 'p4')!.status = '進行中';
   assert.deepEqual(
     phaseFlow(q).current.map((r) => r.id),
     ['p2', 'p4'],
@@ -217,7 +217,7 @@ test('同じ位置または無効な移動先へのドロップは工程一覧�
   const { phases } = template('v');
   assert.strictEqual(moveItemBefore(phases, 'p1', 'p1'), phases);
   assert.strictEqual(moveItemBefore(phases, 'p1', 'p2'), phases);
-  assert.strictEqual(moveItemBefore(phases, phases.at(-1).id), phases);
+  assert.strictEqual(moveItemBefore(phases, phases.at(-1)!.id), phases);
   assert.strictEqual(moveItemBefore(phases, 'p1', 'missing'), phases);
   assert.strictEqual(moveItemBefore(phases, 'missing', 'p1'), phases);
 });

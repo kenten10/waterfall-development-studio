@@ -27,21 +27,27 @@ export function copyProcessPhases(phases: Phase[]) {
   }));
 }
 
-export function projectFromProcess(name: string, process: string | Phase[]) {
+export function projectFromProcess(name: string, process: string | Phase[] | null) {
   const project = template(typeof process === 'string' ? process : 'blank');
   if (Array.isArray(process)) project.phases = copyProcessPhases(process);
   return { ...project, name };
 }
 
-export function mergeDraftFields(base, draft, latest, pending = new Map(), decisions = new Map()) {
-  const equal = (left, right) => {
+export function mergeDraftFields(
+  base: ReadonlyMap<string, unknown>,
+  draft: ReadonlyMap<string, unknown>,
+  latest: ReadonlyMap<string, unknown>,
+  pending = new Map(),
+  decisions = new Map(),
+) {
+  const equal = (left: unknown, right: unknown) => {
     if (!Array.isArray(left) || !Array.isArray(right)) return left === right;
     if (left.length !== right.length) return false;
     const values = new Set(right);
     return left.every((value) => values.has(value));
   };
   const values = new Map(latest);
-  const conflicts = new Set();
+  const conflicts = new Set<string>();
   for (const [name, value] of draft) {
     if (equal(value, latest.get(name))) continue;
     if (pending.has(name) || (decisions.has(name) && !equal(base.get(name), latest.get(name)))) {
@@ -156,7 +162,7 @@ const guides = [
     '運用担当へ必要な情報が引き継がれている。',
   ],
 ];
-const iso = (d) =>
+const iso = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 export function dateOffset(n: number, base = new Date()) {
   const d = new Date(base);
@@ -212,7 +218,7 @@ export function template(type = 'v', demo = false) {
     start: demo ? dateOffset(i * 4 - 8) : '',
     end: demo ? dateOffset(i * 4 - 5) : '',
     notes: '',
-    depends: [],
+    depends: [] as string[],
   }));
   const artifacts = phases.map((p, i) => ({
     id: uid(),
@@ -226,7 +232,7 @@ export function template(type = 'v', demo = false) {
       .join('\n')}`,
     provider: 'local',
     url: '',
-    related: [],
+    related: [] as string[],
   }));
   const features = demo
     ? [
@@ -325,15 +331,15 @@ export function cycle(items: { id: string; depends: string[] }[]) {
   }
   const ready = items.filter((item) => pending.get(item.id) === 0).map((item) => item.id);
   for (let index = 0; index < ready.length; index++) {
-    for (const id of dependents.get(ready[index])) {
-      const count = pending.get(id) - 1;
+    for (const id of dependents.get(ready[index])!) {
+      const count = pending.get(id)! - 1;
       pending.set(id, count);
       if (count === 0) ready.push(id);
     }
   }
   return ready.length !== items.length;
 }
-export const safeUrl = (s) => {
+export const safeUrl = (s: string) => {
   try {
     const u = new URL(s);
     return ['https:', 'http:'].includes(u.protocol) ? u.href : '';
@@ -341,7 +347,7 @@ export const safeUrl = (s) => {
     return '';
   }
 };
-export function phaseState(p, id) {
+export function phaseState(p: Project, id: string) {
   const phase = p.phases.find((x) => x.id === id);
   if (!phase) return '未着手';
   const t = p.tasks.filter((x) => x.phaseId === id),
@@ -355,8 +361,9 @@ export function phaseState(p, id) {
     return '完了';
   return t.some((x) => x.status !== '未着手') || a.some((x) => x.status !== '下書き') ? '進行中' : '未着手';
 }
-export function validate(p): Project {
-  const fail = (m) => {
+export function validate(input: unknown): Project {
+  let p = input as Project;
+  const fail = (m: string) => {
     throw Error(m);
   };
   if (
@@ -386,15 +393,16 @@ export function validate(p): Project {
     (sum, row) =>
       sum +
       ['depends', 'verifies', 'related'].reduce(
-        (count, key) => count + (Array.isArray(row?.[key]) ? row[key].length : 0),
+        (count, key) =>
+          count + (Array.isArray(row && Reflect.get(row, key)) ? Reflect.get(row, key).length : 0),
         0,
       ),
     0,
   );
   if (relationships > 20000) fail('依存・検証・関連付けは合計20000件以内にしてください');
   const taskById = new Map<string, { phaseId: string }>(p.tasks.map((task) => [task?.id, task]));
-  const fields = (x, keys) => keys.every((k) => typeof x[k] === 'string');
-  const checkIds = (arr) => {
+  const fields = (x: object, keys: string[]) => keys.every((k) => typeof Reflect.get(x, k) === 'string');
+  const checkIds = (arr: { id: string }[]) => {
     if (
       arr.some((x) => !x || typeof x.id !== 'string' || !x.id) ||
       new Set(arr.map((x) => x.id)).size !== arr.length
@@ -405,7 +413,7 @@ export function validate(p): Project {
   const ps = checkIds(p.phases),
     ts = checkIds(p.tasks),
     as = checkIds(p.artifacts);
-  const refs = (v, set, id) =>
+  const refs = (v: unknown, set: Set<string>, id: string) =>
     Array.isArray(v) &&
     v.every((x) => typeof x === 'string' && set.has(x) && x !== id) &&
     new Set(v).size === v.length;
@@ -417,7 +425,7 @@ export function validate(p): Project {
       !refs(x.verifies, ps, x.id)
     )
       fail('工程定義が不正です');
-  const date = (s) =>
+  const date = (s: string) =>
     s === '' ||
     (/^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s);
   for (const x of p.tasks)
@@ -437,7 +445,7 @@ export function validate(p): Project {
       !fields(x, ['name', 'phaseId', 'taskId', 'status', 'body', 'provider', 'url']) ||
       !x.name.trim() ||
       !ps.has(x.phaseId) ||
-      (x.taskId && (!ts.has(x.taskId) || taskById.get(x.taskId).phaseId !== x.phaseId)) ||
+      (x.taskId && (!ts.has(x.taskId) || taskById.get(x.taskId)!.phaseId !== x.phaseId)) ||
       !artifactStatuses.includes(x.status) ||
       !['local', 'google-drive', 'onedrive', 'dropbox', 'github', 'notion', 'other'].includes(x.provider) ||
       (x.url && !safeUrl(x.url)) ||
@@ -499,7 +507,7 @@ export function validate(p): Project {
       fail('テストケースまたは実績が不正です');
   return validateKnowledge(p);
 }
-export function removePhase(p, id) {
+export function removePhase(p: Project, id: string) {
   const tasks = new Set(p.tasks.filter((t) => t.phaseId === id).map((t) => t.id)),
     artifacts = new Set(p.artifacts.filter((a) => a.phaseId === id).map((a) => a.id));
   return {
@@ -519,7 +527,7 @@ export function removePhase(p, id) {
       .map((a) => ({ ...a, related: a.related.filter((d) => !artifacts.has(d)) })),
   };
 }
-export function removeTask(p, id) {
+export function removeTask(p: Project, id: string) {
   return {
     ...p,
     tasks: p.tasks
@@ -528,7 +536,7 @@ export function removeTask(p, id) {
     artifacts: p.artifacts.map((a) => (a.taskId === id ? { ...a, taskId: '' } : a)),
   };
 }
-export function removeArtifact(p, id) {
+export function removeArtifact(p: Project, id: string) {
   return {
     ...p,
     artifacts: p.artifacts
@@ -536,12 +544,12 @@ export function removeArtifact(p, id) {
       .map((a) => ({ ...a, related: a.related.filter((d) => d !== id) })),
   };
 }
-export function progress(p) {
+export function progress(p: Project) {
   return p.tasks.length
     ? Math.round((100 * p.tasks.filter((t) => t.status === '完了').length) / p.tasks.length)
     : 0;
 }
-export function warnings(p) {
+export function warnings(p: Project) {
   const result = [];
   for (const t of p.tasks) {
     if (t.status !== '完了' && t.end && t.end < dateOffset(0)) result.push(`期限超過：${t.name}`);
@@ -560,10 +568,13 @@ export function warnings(p) {
   return result;
 }
 // Integration boundary: external links are references, not uploaded files.
-export const referenceAdapter = { id: 'reference', openUrl: (artifact) => safeUrl(artifact.url) };
+export const referenceAdapter = {
+  id: 'reference',
+  openUrl: (artifact: { url: string }) => safeUrl(artifact.url),
+};
 
 // Navigation is derived from actual completion and dependency edges, not display order.
-export function phaseFlow(p) {
+export function phaseFlow(p: Project) {
   const states = new Map(p.phases.map((ph) => [ph.id, phaseState(p, ph.id)]));
   const rows = p.phases.map((ph, index) => ({
     id: ph.id,
@@ -610,7 +621,7 @@ export const documentGroups = {
   release: 'リリース・運用',
 };
 // All report definitions share the same source records. Group and default phase are independent of display order.
-export const reportDefs = {
+export const reportDefs: Record<string, string[]> = {
   project: ['プロジェクト計画書', 'planning', 'p0'],
   wbs: ['WBS', 'planning', 'p0'],
   weekly: ['週次進捗報告書', 'planning', 'p0'],
@@ -644,7 +655,7 @@ export const reportDefs = {
   operation: ['運用手順書', 'release', 'p11'],
 };
 export const documentKinds = Object.fromEntries(Object.entries(reportDefs).map(([k, v]) => [k, v[0]]));
-export function testSummary(p) {
+export function testSummary(p: Project) {
   const counts = Object.fromEntries(
     testStatuses.map((s) => [s, p.testCases.filter((t) => t.status === s).length]),
   );
@@ -662,7 +673,7 @@ export function testSummary(p) {
     uncovered,
   };
 }
-const mdCell = (s) =>
+const mdCell = (s: unknown) =>
   String(s ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -670,11 +681,13 @@ const mdCell = (s) =>
     .replace(/\\/g, '\\\\')
     .replace(/\|/g, '\\|')
     .replace(/\r?\n/g, '<br>');
-const mdTable = (heads, rows) =>
+const mdTable = (heads: string[], rows: unknown[][]) =>
   [heads, heads.map(() => '---'), ...rows].map((row) => '| ' + row.map(mdCell).join(' | ') + ' |').join('\n');
-export function generateDocument(p, kind, day = dateOffset(0)) {
+export function generateDocument(p: Project, kind: string, day = dateOffset(0)): string {
   if (!Object.hasOwn(documentKinds, kind)) throw Error('不明な文書種別');
-  const level = { unitResults: '単体', integrationResults: '結合', acceptanceResults: '受入' }[kind];
+  const level = (
+    { unitResults: '単体', integrationResults: '結合', acceptanceResults: '受入' } as Record<string, string>
+  )[kind];
   if (level) {
     const subset = {
       ...p,
@@ -692,7 +705,7 @@ export function generateDocument(p, kind, day = dateOffset(0)) {
     );
   }
   const { counts, total, executed, coverage, passRate, uncovered } = testSummary(p),
-    code = (id) => p.features.find((f) => f.id === id)?.code ?? '—';
+    code = (id: string) => p.features.find((f) => f.id === id)?.code ?? '—';
   const header = `# ${documentKinds[kind]}\n\n${mdTable(
     ['項目', '内容'],
     [
@@ -816,203 +829,212 @@ export const projectFields = [
   ['rollback', '切戻し条件・方針'],
   ['weeklyNotes', '進捗報告補足（手入力）'],
 ];
-export const recordDefs = {
-  nonfunctional: {
-    name: '非機能要件',
-    group: 'requirements',
-    prefix: 'NFR-',
-    fields: [
-      ['category', '分類'],
-      ['target', '目標・要求'],
-      ['verification', '検証方法'],
-    ],
-  },
-  business: {
-    name: '業務ステップ',
-    group: 'requirements',
-    prefix: 'B-',
-    fields: [
-      ['actor', '担当・利用者'],
-      ['input', '入力'],
-      ['output', '出力'],
-      ['featureId', '関連機能', '@features'],
-      ['exception', '例外・分岐'],
-    ],
-  },
-  screens: {
-    name: '画面',
-    group: 'basic',
-    prefix: 'SCR-',
-    fields: [
-      ['featureId', '関連機能', '@features'],
-      ['actor', '利用者'],
-      ['path', 'URL・画面識別子'],
-      ['description', '表示・操作仕様'],
-    ],
-  },
-  transitions: {
-    name: '画面遷移',
-    group: 'basic',
-    prefix: 'TR-',
-    fields: [
-      ['from', '遷移元', '@screens'],
-      ['to', '遷移先', '@screens'],
-      ['condition', '操作・条件'],
-    ],
-  },
-  interfaces: {
-    name: '外部インターフェース',
-    group: 'basic',
-    prefix: 'IF-',
-    fields: [
-      ['featureId', '関連機能', '@features'],
-      ['system', '接続先'],
-      ['direction', '方向・方式'],
-      ['format', 'データ形式'],
-      ['failure', '異常時の扱い'],
-    ],
-  },
-  apis: {
-    name: 'API',
-    group: 'detail',
-    prefix: 'API-',
-    fields: [
-      ['featureId', '関連機能', '@features'],
-      ['method', 'HTTPメソッド'],
-      ['path', 'パス'],
-      ['auth', '認証・認可'],
-      ['request', 'リクエスト'],
-      ['response', 'レスポンス'],
-      ['errors', 'エラー仕様'],
-    ],
-  },
-  tables: {
-    name: 'テーブル',
-    group: 'detail',
-    prefix: 'TBL-',
-    fields: [
-      ['physical', '物理名'],
-      ['description', '用途・制約'],
-    ],
-  },
-  columns: {
-    name: 'カラム',
-    group: 'detail',
-    prefix: 'COL-',
-    fields: [
-      ['tableId', '所属テーブル', '@tables'],
-      ['physical', '物理名'],
-      ['type', 'データ型'],
-      ['constraints', 'PK・FK・NULL・既定値等'],
-    ],
-  },
-  relations: {
-    name: 'テーブル間関係',
-    group: 'detail',
-    prefix: 'REL-',
-    fields: [
-      ['from', '左テーブル', '@tables'],
-      ['to', '右テーブル', '@tables'],
-      ['cardinality', '多重度', 'cardinality'],
-      ['condition', '外部キー・関連条件'],
-    ],
-  },
-  implementation: {
-    name: '実装記録',
-    group: 'implementation',
-    prefix: 'IMP-',
-    fields: [
-      ['featureId', '関連機能', '@features'],
-      ['repository', 'リポジトリ・PR'],
-      ['summary', '変更内容'],
-      ['review', 'レビュー・検証結果'],
-    ],
-  },
-  defects: {
-    name: '不具合',
-    group: 'testing',
-    prefix: 'BUG-',
-    fields: [
-      ['caseId', '関連テストケース', '@testCases'],
-      ['severity', '重大度'],
-      ['status', '状態'],
-      ['owner', '担当'],
-      ['description', '事象・再現手順'],
-      ['resolution', '対応・再検証結果'],
-    ],
-  },
-  release: {
-    name: 'リリース・移行ステップ',
-    group: 'release',
-    prefix: 'RELSTEP-',
-    fields: [
-      ['stage', '区分'],
-      ['owner', '担当'],
-      ['scheduled', '予定日時'],
-      ['procedure', '実施手順'],
-      ['verification', '確認方法'],
-      ['rollback', '失敗時・切戻し手順'],
-    ],
-  },
-  operation: {
-    name: '運用作業',
-    group: 'release',
-    prefix: 'OPS-',
-    fields: [
-      ['owner', '担当・連絡先'],
-      ['frequency', '頻度・発動条件'],
-      ['procedure', '手順'],
-      ['verification', '確認・復旧方法'],
-    ],
-  },
-  risks: {
-    name: 'リスク',
-    group: 'planning',
-    prefix: 'RISK-',
-    fields: [
-      ['impact', '影響'],
-      ['likelihood', '発生可能性'],
-      ['owner', '担当'],
-      ['mitigation', '対策'],
-      ['status', '状態'],
-    ],
-  },
-  issues: {
-    name: '課題',
-    group: 'planning',
-    prefix: 'ISS-',
-    fields: [
-      ['owner', '担当'],
-      ['due', '期限', 'date'],
-      ['description', '内容・対応方針'],
-      ['status', '状態'],
-    ],
-  },
-  changes: {
-    name: '変更要求',
-    group: 'planning',
-    prefix: 'CR-',
-    fields: [
-      ['featureId', '関連機能', '@features'],
-      ['reason', '変更理由・内容'],
-      ['impact', '影響範囲'],
-      ['owner', '担当'],
-      ['status', '判断・承認状態'],
-    ],
-  },
-};
+export const recordDefs: Record<string, { name: string; group: string; prefix: string; fields: string[][] }> =
+  {
+    nonfunctional: {
+      name: '非機能要件',
+      group: 'requirements',
+      prefix: 'NFR-',
+      fields: [
+        ['category', '分類'],
+        ['target', '目標・要求'],
+        ['verification', '検証方法'],
+      ],
+    },
+    business: {
+      name: '業務ステップ',
+      group: 'requirements',
+      prefix: 'B-',
+      fields: [
+        ['actor', '担当・利用者'],
+        ['input', '入力'],
+        ['output', '出力'],
+        ['featureId', '関連機能', '@features'],
+        ['exception', '例外・分岐'],
+      ],
+    },
+    screens: {
+      name: '画面',
+      group: 'basic',
+      prefix: 'SCR-',
+      fields: [
+        ['featureId', '関連機能', '@features'],
+        ['actor', '利用者'],
+        ['path', 'URL・画面識別子'],
+        ['description', '表示・操作仕様'],
+      ],
+    },
+    transitions: {
+      name: '画面遷移',
+      group: 'basic',
+      prefix: 'TR-',
+      fields: [
+        ['from', '遷移元', '@screens'],
+        ['to', '遷移先', '@screens'],
+        ['condition', '操作・条件'],
+      ],
+    },
+    interfaces: {
+      name: '外部インターフェース',
+      group: 'basic',
+      prefix: 'IF-',
+      fields: [
+        ['featureId', '関連機能', '@features'],
+        ['system', '接続先'],
+        ['direction', '方向・方式'],
+        ['format', 'データ形式'],
+        ['failure', '異常時の扱い'],
+      ],
+    },
+    apis: {
+      name: 'API',
+      group: 'detail',
+      prefix: 'API-',
+      fields: [
+        ['featureId', '関連機能', '@features'],
+        ['method', 'HTTPメソッド'],
+        ['path', 'パス'],
+        ['auth', '認証・認可'],
+        ['request', 'リクエスト'],
+        ['response', 'レスポンス'],
+        ['errors', 'エラー仕様'],
+      ],
+    },
+    tables: {
+      name: 'テーブル',
+      group: 'detail',
+      prefix: 'TBL-',
+      fields: [
+        ['physical', '物理名'],
+        ['description', '用途・制約'],
+      ],
+    },
+    columns: {
+      name: 'カラム',
+      group: 'detail',
+      prefix: 'COL-',
+      fields: [
+        ['tableId', '所属テーブル', '@tables'],
+        ['physical', '物理名'],
+        ['type', 'データ型'],
+        ['constraints', 'PK・FK・NULL・既定値等'],
+      ],
+    },
+    relations: {
+      name: 'テーブル間関係',
+      group: 'detail',
+      prefix: 'REL-',
+      fields: [
+        ['from', '左テーブル', '@tables'],
+        ['to', '右テーブル', '@tables'],
+        ['cardinality', '多重度', 'cardinality'],
+        ['condition', '外部キー・関連条件'],
+      ],
+    },
+    implementation: {
+      name: '実装記録',
+      group: 'implementation',
+      prefix: 'IMP-',
+      fields: [
+        ['featureId', '関連機能', '@features'],
+        ['repository', 'リポジトリ・PR'],
+        ['summary', '変更内容'],
+        ['review', 'レビュー・検証結果'],
+      ],
+    },
+    defects: {
+      name: '不具合',
+      group: 'testing',
+      prefix: 'BUG-',
+      fields: [
+        ['caseId', '関連テストケース', '@testCases'],
+        ['severity', '重大度'],
+        ['status', '状態'],
+        ['owner', '担当'],
+        ['description', '事象・再現手順'],
+        ['resolution', '対応・再検証結果'],
+      ],
+    },
+    release: {
+      name: 'リリース・移行ステップ',
+      group: 'release',
+      prefix: 'RELSTEP-',
+      fields: [
+        ['stage', '区分'],
+        ['owner', '担当'],
+        ['scheduled', '予定日時'],
+        ['procedure', '実施手順'],
+        ['verification', '確認方法'],
+        ['rollback', '失敗時・切戻し手順'],
+      ],
+    },
+    operation: {
+      name: '運用作業',
+      group: 'release',
+      prefix: 'OPS-',
+      fields: [
+        ['owner', '担当・連絡先'],
+        ['frequency', '頻度・発動条件'],
+        ['procedure', '手順'],
+        ['verification', '確認・復旧方法'],
+      ],
+    },
+    risks: {
+      name: 'リスク',
+      group: 'planning',
+      prefix: 'RISK-',
+      fields: [
+        ['impact', '影響'],
+        ['likelihood', '発生可能性'],
+        ['owner', '担当'],
+        ['mitigation', '対策'],
+        ['status', '状態'],
+      ],
+    },
+    issues: {
+      name: '課題',
+      group: 'planning',
+      prefix: 'ISS-',
+      fields: [
+        ['owner', '担当'],
+        ['due', '期限', 'date'],
+        ['description', '内容・対応方針'],
+        ['status', '状態'],
+      ],
+    },
+    changes: {
+      name: '変更要求',
+      group: 'planning',
+      prefix: 'CR-',
+      fields: [
+        ['featureId', '関連機能', '@features'],
+        ['reason', '変更理由・内容'],
+        ['impact', '影響範囲'],
+        ['owner', '担当'],
+        ['status', '判断・承認状態'],
+      ],
+    },
+  };
 export const emptyProjectInfo = () => Object.fromEntries(projectFields.map(([k]) => [k, '']));
-export const emptyRecords = () => Object.fromEntries(Object.keys(recordDefs).map((k) => [k, []]));
+export const emptyRecords = (): Record<string, (Record<string, string> & { id: string; code: string })[]> =>
+  Object.fromEntries(Object.keys(recordDefs).map((k) => [k, []]));
 export const cardinalities = ['1:1', '1:0..1', '1:多', '1:0..多', '多:多'];
-const requiredRefs = { transitions: ['from', 'to'], columns: ['tableId'], relations: ['from', 'to'] };
-export const recordList = (p, k) =>
+const requiredRefs: Record<string, string[]> = {
+  transitions: ['from', 'to'],
+  columns: ['tableId'],
+  relations: ['from', 'to'],
+};
+export const recordList = (
+  p: Project,
+  k: string,
+): (Record<string, string> & { id: string; code: string })[] =>
   k === 'features' || k === 'testCases' ? (p[k] ?? []) : (p.records?.[k] ?? []);
-export function recordLabel(p, target, id) {
+export function recordLabel(p: Project, target: string, id: string) {
   const r = recordList(p, target).find((x) => x.id === id);
   return r ? `${r.code} ${r.name}` : '未設定（要確認）';
 }
-export function validateKnowledge(p) {
-  const fail = (m) => {
+export function validateKnowledge(p: Project) {
+  const fail = (m: string) => {
     throw Error(m);
   };
   const info = p.projectInfo === undefined ? emptyProjectInfo() : p.projectInfo;
@@ -1026,7 +1048,7 @@ export function validateKnowledge(p) {
     Array.isArray(records)
   )
     fail('共通データの形式が不正です');
-  const dateValid = (s) =>
+  const dateValid = (s: string) =>
     !s ||
     (/^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s);
   const normalizedInfo = { ...emptyProjectInfo(), ...info };
@@ -1073,32 +1095,32 @@ export function validateKnowledge(p) {
   }
   return q;
 }
-export function referenceUsers(p, target, id) {
+export function referenceUsers(p: Project, target: string, id: string) {
   return Object.entries(recordDefs).flatMap(([k, d]) =>
     recordList(p, k)
       .filter((r) => d.fields.some(([f, , t]) => t === '@' + target && r[f] === id))
       .map((r) => `${d.name} ${r.code} ${r.name}`),
   );
 }
-export function removeRecord(p, k, id) {
+export function removeRecord(p: Project, k: string, id: string) {
   if (!Object.hasOwn(recordDefs, k)) throw Error('不明なデータ種別');
   const refs = referenceUsers(p, k, id);
   if (refs.length) throw Error('先に関連付けを解除してください：' + refs.join('、'));
   return { ...p, records: { ...p.records, [k]: recordList(p, k).filter((r) => r.id !== id) } };
 }
-export function documentsForPhase(ph) {
+export function documentsForPhase(ph: Phase) {
   return Object.keys(reportDefs).filter(
     (k) => reportDefs[k][2] === ph.id || reportDefs[k][0] === ph.artifact,
   );
 }
-const section = (title, body) => `## ${title}\n\n${body}\n\n`;
-const unset = (v) => v || '未設定（要確認）';
-const showInfo = (p, keys) =>
+const section = (title: string, body: string) => `## ${title}\n\n${body}\n\n`;
+const unset = (v: string) => v || '未設定（要確認）';
+const showInfo = (p: Project, keys: string[]) =>
   mdTable(
     ['項目', '内容'],
     projectFields.filter(([k]) => keys.includes(k)).map(([k, l]) => [l, unset(p.projectInfo?.[k])]),
   );
-const recTable = (p, k) => {
+const recTable = (p: Project, k: string) => {
   const d = recordDefs[k],
     rows = recordList(p, k);
   return rows.length
@@ -1114,9 +1136,9 @@ const recTable = (p, k) => {
       )
     : '未登録（要確認）';
 };
-const recSection = (p, k) => section(recordDefs[k].name + '一覧', recTable(p, k));
-const phaseLabel = (p, id) => p.phases.find((x) => x.id === id)?.name ?? '未設定';
-const taskRows = (p, rows) =>
+const recSection = (p: Project, k: string) => section(recordDefs[k].name + '一覧', recTable(p, k));
+const phaseLabel = (p: Project, id: string) => p.phases.find((x) => x.id === id)?.name ?? '未設定';
+const taskRows = (p: Project, rows: Project['tasks']) =>
   rows.length
     ? mdTable(
         ['工程', 'タスク', '担当', '開始予定', '終了予定', '状態', '先行タスク'],
@@ -1131,7 +1153,7 @@ const taskRows = (p, rows) =>
         ]),
       )
     : '未登録（要確認）';
-const featureTable = (p) =>
+const featureTable = (p: Project) =>
   p.features.length
     ? mdTable(
         ['機能ID', '名称', '利用者', '概要', '受入条件', '優先度'],
@@ -1146,13 +1168,13 @@ const featureTable = (p) =>
       )
     : '未登録（要確認）';
 // Generated diagrams only use internal numeric node identifiers. User-entered labels are sanitized.
-const diagramLabel = (v) =>
+const diagramLabel = (v: string) =>
   String(v)
     .replace(/["<>`#&\[\]{}\\\r\n]/g, ' ')
     .trim()
     .slice(0, 160) || '未設定';
-const fence = (lines) => '```mermaid\n' + lines.join('\n') + '\n```\n';
-function screenDiagram(p) {
+const fence = (lines: string[]) => '```mermaid\n' + lines.join('\n') + '\n```\n';
+function screenDiagram(p: Project) {
   const rows = recordList(p, 'screens'),
     edges = recordList(p, 'transitions');
   if (!rows.length) return '画面が未登録（要確認）';
@@ -1172,12 +1194,12 @@ function screenDiagram(p) {
     recTable(p, 'transitions')
   );
 }
-function erDiagram(p) {
+function erDiagram(p: Project) {
   const rows = recordList(p, 'tables'),
     edges = recordList(p, 'relations');
   if (!rows.length) return 'テーブルが未登録（要確認）';
   const id = new Map(rows.map((r, i) => [r.id, `T${i + 1}`]));
-  const symbols = {
+  const symbols: Record<string, string> = {
     '1:1': '||--||',
     '1:0..1': '||--o|',
     '1:多': '||--|{',
@@ -1203,7 +1225,7 @@ function erDiagram(p) {
     recTable(p, 'relations')
   );
 }
-function businessDiagram(p) {
+function businessDiagram(p: Project) {
   const rows = recordList(p, 'business');
   if (!rows.length) return '業務ステップが未登録（要確認）';
   return (
@@ -1217,11 +1239,11 @@ function businessDiagram(p) {
     recTable(p, 'business')
   );
 }
-function generateExtended(p, k, day) {
-  const R = (t) => recSection(p, t),
-    I = (keys) => showInfo(p, keys),
+function generateExtended(p: Project, k: string, day: string) {
+  const R = (t: string) => recSection(p, t),
+    I = (keys: string[]) => showInfo(p, keys),
     F = () => section('機能要件', featureTable(p)),
-    T = (rows) => taskRows(p, rows),
+    T = (rows: Project['tasks']) => taskRows(p, rows),
     phases = () =>
       mdTable(
         ['工程', '状態', '先行工程'],
