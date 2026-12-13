@@ -16,26 +16,12 @@ const files = new Map([
 const host = process.env.HOST || '127.0.0.1';
 const port = Number(process.env.PORT || 4173);
 
-const handleShared =
-  process.env.WORKBENCH_MODE === 'shared'
-    ? await (await import('./backend/shared.mjs')).createSharedApp(process.env)
-    : null;
-
+import { SharedModule } from './backend/shared.module.mjs';
+const shared = process.env.WORKBENCH_MODE === 'shared';
 @Controller()
 class WorkbenchController {
   @All('{*path}')
   async serve(@Req() req: IncomingMessage, @Res() res: ServerResponse) {
-    res.setHeader(
-      'Content-Security-Policy',
-      "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src " +
-        (handleShared ? "'self'" : "'none'") +
-        "; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-    );
-    res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    res.setHeader('Cache-Control', 'no-cache');
     let url;
     try {
       if (!req.url?.startsWith('/') || req.url.startsWith('//')) throw Error('Invalid request target');
@@ -46,10 +32,6 @@ class WorkbenchController {
       return;
     }
 
-    if (handleShared && (url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/'))) {
-      await handleShared(req, res, url);
-      return;
-    }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405, { Allow: 'GET, HEAD' });
       res.end('Method not allowed');
@@ -66,7 +48,7 @@ class WorkbenchController {
     const [filename, contentType] = entry;
     try {
       let content: Buffer | string = await readFile(new URL('./src/' + filename, import.meta.url));
-      if (handleShared && filename === 'index.html') {
+      if (shared && filename === 'index.html') {
         content = content
           .toString('utf8')
           .replace(
@@ -86,8 +68,24 @@ class WorkbenchController {
   }
 }
 @Module({ controllers: [WorkbenchController] })
+class StaticModule {}
+@Module({ imports: shared ? [SharedModule, StaticModule] : [StaticModule] })
 class WorkbenchModule {}
 const app = await NestFactory.create(WorkbenchModule, { logger: false, bodyParser: false });
+app.use((_req: IncomingMessage, res: ServerResponse, next: () => void) => {
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src " +
+      (shared ? "'self'" : "'none'") +
+      "; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  );
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Cache-Control', 'no-cache');
+  next();
+});
 app.getHttpAdapter().getInstance().disable('x-powered-by');
 const server: import('node:http').Server = app.getHttpServer();
 server.requestTimeout = 10000;

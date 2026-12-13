@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
-import { createElement } from 'react';
+import { Children, Fragment, type ReactNode, type ComponentType } from 'react';
+import { flushSync } from 'react-dom';
 import { Roadmap } from './Roadmap.js';
 import {
   uid,
@@ -79,12 +80,7 @@ let workspace: {
   workspaceError = '',
   busy = false,
   submitting = false;
-const esc = (s: unknown) =>
-  String(s ?? '').replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c,
-  );
-const E = esc;
+
 const menus = [
   ['dashboard', '▦', 'ホーム'],
   ['process', '◇', '開発プロセス'],
@@ -127,13 +123,58 @@ const providers: Record<string, string> = {
 const phaseName = (id: string) => p.phases.find((x) => x.id === id)?.name ?? '—';
 const taskName = (id: string) => p.tasks.find((x) => x.id === id)?.name ?? '—';
 const artifactName = (id: string) => p.artifacts.find((x) => x.id === id)?.name ?? '—';
-const btn = (label: string, action: string, id = '', extra = '') =>
-  `<button class="btn ${extra}" data-action="${E(action)}" data-id="${E(id)}">${E(label)}</button>`;
-const chip = (s: string) =>
-  `<span class="chip ${['完了', '承認済'].includes(s) ? 'done' : s === '進行中' ? 'doing' : s === 'レビュー待ち' ? 'review' : ''}">${E(s)}</span>`;
-const empty = (s: string) => `<div class="empty">${E(s)}</div>`;
-const head = (ey: string, title: string, desc: string, actions = '') =>
-  `<div class="page-head"><div><div class="eyebrow">${E(ey)}</div><h1>${E(title)}</h1><p class="muted">${E(desc)}</p></div><div class="actions">${actions}</div></div>`;
+
+function nonEmpty(rows: ReactNode[]) {
+  return rows.length ? Children.toArray(rows) : null;
+}
+function disabledAction(action: string) {
+  return (
+    !mayEdit() &&
+    /^(edit-|new-|delete-|record-(up|down)$|phase-document$|generate-document$|case-result$|project-info$|rename$)/.test(
+      action,
+    ) &&
+    action !== 'new-project'
+  );
+}
+const btn = (label: string, action: string, id = '', extra = '') => (
+  <>
+    <button
+      disabled={disabledAction(action)}
+      className={`btn ${extra}`}
+      onClick={() => dispatchAction(action, id)}
+      data-action={action}
+      data-id={id}
+    >
+      {label}
+    </button>
+  </>
+);
+const chip = (s: string) => (
+  <>
+    <span
+      className={`chip ${['完了', '承認済'].includes(s) ? 'done' : s === '進行中' ? 'doing' : s === 'レビュー待ち' ? 'review' : ''}`}
+    >
+      {s}
+    </span>
+  </>
+);
+const empty = (s: string) => (
+  <>
+    <div className="empty">{s}</div>
+  </>
+);
+const head = (ey: string, title: string, desc: string, actions: ReactNode = null) => (
+  <>
+    <div className="page-head">
+      <div>
+        <div className="eyebrow">{ey}</div>
+        <h1>{title}</h1>
+        <p className="muted">{desc}</p>
+      </div>
+      <div className="actions">{actions}</div>
+    </div>
+  </>
+);
 async function save(next: import('./core.mjs').Project, allowRecovery = false) {
   if (busy) throw Error('保存中です。完了してから操作してください。');
   if (loadError && !allowRecovery)
@@ -222,7 +263,8 @@ async function persist(next: Project, allowRecovery = false) {
     render();
   } catch (error) {
     $('#saveState').textContent = '保存失敗';
-    if (error instanceof Error && 'status' in error && error.status === 409) Object.assign(error,{projectSaveConflict:true});
+    if (error instanceof Error && 'status' in error && error.status === 409)
+      Object.assign(error, { projectSaveConflict: true });
     throw error;
   } finally {
     busy = false;
@@ -294,23 +336,26 @@ async function changeLocalProcessTemplates(change: (entries: ProcessTemplate[]) 
 }
 
 function processTemplateSection(templates: ProcessTemplate[], action: string) {
-  const rows = templates
-    .map(
-      (item) =>
-        '<div class="list-row"><div><strong>' +
-        E(item.name) +
-        '</strong> ' +
-        chip((item.phaseCount ?? item.phases.length) + '工程') +
-        '</div>' +
-        btn('削除', action, item.id, 'danger') +
-        '</div>',
-    )
-    .join('');
+  const rows = nonEmpty(
+    templates.map((item) => (
+      <>
+        <div className="list-row">
+          <div>
+            <strong>{item.name}</strong> {chip((item.phaseCount ?? item.phases.length) + '工程')}
+          </div>
+          {btn('削除', action, item.id, 'danger')}
+        </div>
+      </>
+    )),
+  );
   return (
-    '<section class="card space sharing-list"><h2>自分の工程テンプレート</h2>' +
-    '<p class="muted">「開発プロセス」の「テンプレートとして保存」から作成できます。</p>' +
-    (rows || empty('保存した工程テンプレートはありません。')) +
-    '</section>'
+    <>
+      <section className="card space sharing-list">
+        <h2>自分の工程テンプレート</h2>
+        <p className="muted">「開発プロセス」の「テンプレートとして保存」から作成できます。</p>
+        {rows || empty('保存した工程テンプレートはありません。')}
+      </section>
+    </>
   );
 }
 
@@ -318,7 +363,14 @@ function localProcessTemplateSection() {
   try {
     return processTemplateSection(readLocalProcessTemplates(), 'delete-process-template');
   } catch {
-    return '<section class="card"><h2>自分の工程テンプレート</h2><p class="notice">工程テンプレートを読み込めませんでした。</p></section>';
+    return (
+      <>
+        <section className="card">
+          <h2>自分の工程テンプレート</h2>
+          <p className="notice">工程テンプレートを読み込めませんでした。</p>
+        </section>
+      </>
+    );
   }
 }
 
@@ -334,11 +386,17 @@ async function openNewProjectDialog() {
   openDialog(() =>
     editor(
       '新規プロジェクト',
-      inp('name', 'プロジェクト名', '新規プロジェクト', 'text', true) +
-        select('template', '工程テンプレート（任意）', options, '') +
-        (sharedMode
-          ? ''
-          : '<p class="notice">現在のデータは置き換わります。必要なら先にJSONを出力してください。</p>'),
+      <>
+        {inp('name', 'プロジェクト名', '新規プロジェクト', 'text', true)}
+        {select('template', '工程テンプレート（任意）', options, '')}
+        {sharedMode ? (
+          ''
+        ) : (
+          <>
+            <p className="notice">現在のデータは置き換わります。必要なら先にJSONを出力してください。</p>
+          </>
+        )}
+      </>,
       async (form: FormData) => {
         const name = String(form.get('name') ?? '');
         const choice = String(form.get('template') ?? '');
@@ -360,11 +418,17 @@ async function openNewProjectDialog() {
 
 function openSaveProcessTemplateDialog() {
   if (!mayEdit() || !p.phases.length) return;
-  const form =
-    '<label>テンプレート名<input name="name" type="text" required maxlength="' +
-    maxProcessTemplateName +
-    '"></label>' +
-    '<p class="muted">工程の順序、ガイド、依存関係と検証関係を保存します。新規プロジェクトの作成時に選べます。</p>';
+  const form = (
+    <>
+      <label>
+        テンプレート名
+        <input name="name" type="text" required maxLength={maxProcessTemplateName} />
+      </label>
+      <p className="muted">
+        工程の順序、ガイド、依存関係と検証関係を保存します。新規プロジェクトの作成時に選べます。
+      </p>
+    </>
+  );
   openDialog(() =>
     editor('工程テンプレートを保存', form, async (input) => {
       const name = processTemplateName(input.get('name'));
@@ -385,250 +449,399 @@ async function showSharing() {
   go('sharing');
 }
 
-function workspacePage() {
-  if (workspaceError)
-    return (
-      '<section class="card"><h1>プロジェクト</h1><p class="notice">' +
-      E(workspaceError) +
-      '</p>' +
-      btn('再試行', 'workspace') +
-      '</section>'
-    );
-  if (!workspace)
-    return '<section class="card"><h1>WD Studio</h1><p>ログインしてプロジェクトを開きます。</p><a class="btn primary" href="/auth/login">ログイン</a></section>';
-  const projects = workspace.projects
-    .map(
-      (item) =>
-        '<div class="list-row"><div><strong>' +
-        E(item.name) +
-        '</strong> ' +
-        chip(roleName(item.role)) +
-        '</div>' +
-        btn('開く', 'shared-open', item.id) +
-        '</div>',
-    )
-    .join('');
-  const invitations = workspace.invitations
-    .map(
-      (item) =>
-        '<div class="list-row"><div>' +
-        E(item.name) +
-        ' ' +
-        chip(roleName(item.role)) +
-        '</div>' +
-        btn('招待を承認', 'shared-accept', item.id) +
-        '</div>',
-    )
-    .join('');
+const mainRoot = createRoot($('#main'));
+const navRoot = createRoot($('#nav'));
+const formRoot = createRoot($('#dialogBody'));
+const choicesRoot = createRoot($('#conflictChoices'));
+const screens: Record<string, ComponentType> = {
+  process: ProcessPage,
+  phaseDetail: PhaseDetailPage,
+  tasks: TasksPage,
+  schedule: SchedulePage,
+  artifacts: ArtifactsPage,
+  documents: DocumentsPage,
+  data: DataPage,
+  quality: QualityPage,
+  settings: SettingsPage,
+  sharing: SharingPage,
+  workspace: WorkspacePage,
+};
+function Navigation({ active }: { active: string }) {
   return (
-    head(
-      '',
-      'プロジェクト',
-      workspace.email,
-      btn('新規プロジェクト', 'new-project', '', 'primary') +
-        btn('JSONから作成', 'import') +
-        btn('ログアウト', 'shared-logout'),
-    ) +
-    '<section class="card"><h2>プロジェクト一覧</h2>' +
-    (projects || empty('プロジェクトがありません。')) +
-    '</section>' +
-    '<section class="card space"><h2>届いた招待</h2>' +
-    (invitations || empty('現在、有効な招待はありません。')) +
-    '</section>' +
-    processTemplateSection(workspace.processTemplates, 'shared-template-remove')
+    <>
+      {menus.map(([id, icon, name]) => (
+        <button
+          key={id}
+          onClick={() => dispatchAction('nav', id)}
+          data-action="nav"
+          data-id={id}
+          className={active === id ? 'active' : ''}
+          aria-current={active === id ? 'page' : undefined}
+        >
+          <span className="nav-icon" aria-hidden="true">
+            {icon}
+          </span>
+          {name}
+        </button>
+      ))}
+      {sharedMode && btn('プロジェクト一覧', 'workspace')}
+      {sharedMode && mayManageSharing() && btn('共有', 'shared-sharing')}
+    </>
   );
 }
-
-function sharingPage() {
-  const allowed = managedRoles();
-  const members = requireSharing()
-    .members.map(
-      (member) =>
-        '<div class="list-row"><div>' +
-        E(member.email) +
-        ' ' +
-        chip(roleName(member.role)) +
-        '</div>' +
-        (allowed.includes(member.role)
-          ? '<div class="actions">' +
-            btn('権限を変更', 'shared-role', member.id) +
-            btn('共有を解除', 'shared-remove', member.id, 'danger') +
-            '</div>'
-          : '') +
-        '</div>',
-    )
-    .join('');
-  const invitations = requireSharing()
-    .invitations.map(
-      (invitation) =>
-        '<div class="list-row"><div>' +
-        E(invitation.email) +
-        ' ' +
-        chip(roleName(invitation.role)) +
-        '</div>' +
-        (allowed.includes(invitation.role) ? btn('招待を取り消す', 'shared-revoke', invitation.id) : '') +
-        '</div>',
-    )
-    .join('');
-  return (
-    head('', 'プロジェクト共有', p.name, btn('招待する', 'shared-invite', '', 'primary')) +
-    '<section class="card sharing-list"><h2>メンバー</h2>' +
-    members +
-    '</section>' +
-    '<section class="card space sharing-list"><h2>承認待ちの招待</h2>' +
-    (invitations || empty('現在、有効な招待はありません。')) +
-    '</section>'
-  );
-}
-
-let roadmapRoot: ReturnType<typeof createRoot> | undefined;
 function render() {
-  if (roadmapRoot && (page !== 'dashboard' || (sharedMode && !activeProject))) {
-    roadmapRoot.unmount();
-    roadmapRoot = undefined;
-  }
-
   clearPhaseDrag();
   const inWorkspace = sharedMode && (!activeProject || page === 'workspace');
   $('.header-actions [data-action="export"]').hidden = inWorkspace;
   $('#saveState').hidden = inWorkspace;
-  if (inWorkspace) {
-    $('#projectName').textContent = 'プロジェクト一覧';
-    $('#nav').innerHTML = '';
-    $('#main').innerHTML = workspacePage();
-    return;
-  }
-  if (!p.phases.some((ph) => ph.id === selected)) {
+  $('#projectName').textContent = inWorkspace ? 'プロジェクト一覧' : p.name;
+  if (!inWorkspace && !p.phases.some((phase) => phase.id === selected)) {
     selected = p.phases[0]?.id;
     if (page === 'phaseDetail') page = 'process';
   }
-  const activePage = page === 'phaseDetail' ? 'process' : page;
-  $('#projectName').textContent = p.name;
-  $('#nav').innerHTML = menus
-    .map(
-      ([id, ic, name]) =>
-        `<button data-action="nav" data-id="${id}" class="${activePage === id ? 'active' : ''}" ${activePage === id ? 'aria-current="page"' : ''}><span class="nav-icon" aria-hidden="true">${ic}</span>${name}</button>`,
-    )
-    .join('');
-  if (sharedMode) {
-    $('#nav').insertAdjacentHTML('beforeend', btn('プロジェクト一覧', 'workspace'));
-    if (mayManageSharing()) $('#nav').insertAdjacentHTML('beforeend', btn('共有', 'shared-sharing'));
-  }
-  const pages: Record<string, () => string> = {
-    process: processPage,
-    phaseDetail: phaseDetailPage,
-    tasks: tasksPage,
-    schedule,
-    artifacts: artifactsPage,
-    documents: documentsPage,
-    data: dataPage,
-    quality,
-    settings,
-    sharing: sharingPage,
-  };
-  if (page === 'dashboard') {
-    roadmapRoot ??= createRoot($('#main'));
-    roadmapRoot.render(createElement(Roadmap, { project: p, loadError }));
-    return;
-  }
-  $('#main').innerHTML = pages[page]();
-  if (!mayEdit())
-    for (const button of $('#main').querySelectorAll<HTMLButtonElement>('button[data-action]')) {
-      if (
-        /^(edit-|new-|delete-|record-(up|down)$|phase-document$|generate-document$|case-result$|project-info$|rename$)/.test(
-          button.dataset.action ?? '',
-        ) &&
-        button.dataset.action !== 'new-project'
-      )
-        button.disabled = true;
-    }
+  const Screen = screens[inWorkspace ? 'workspace' : page];
+  flushSync(() => {
+    navRoot.render(inWorkspace ? null : <Navigation active={page === 'phaseDetail' ? 'process' : page} />);
+    mainRoot.render(
+      !inWorkspace && page === 'dashboard' ? (
+        <Roadmap onAction={dispatchAction} project={p} loadError={loadError} />
+      ) : (
+        <Screen />
+      ),
+    );
+  });
 }
-function processPage() {
-  const canReorder = mayEdit() && p.phases.length > 1;
-  const actions =
-    btn('＋ 工程', 'edit-phase', '', 'primary') +
-    (mayEdit() && p.phases.length ? btn('テンプレートとして保存', 'save-process-template') : '');
+function inp(name: string, label: string, val = '', type = 'text', required = false) {
   return (
-    head(
-      'PROCESS DESIGN',
-      '開発プロセス',
-      '工程の目的や手順を確認し、プロジェクトに合わせて工程を編集します。',
-      actions,
-    ) +
-    `
-  <section class="card" aria-labelledby="phase-list-title">
-   <h2 id="phase-list-title">工程一覧</h2>
-   ${canReorder ? '<p id="phase-sort-help" class="muted">ハンドルをドラッグして並べ替えます。キーボードではハンドルにフォーカスして上下キーで移動できます。</p>' : ''}
-   ${
-     p.phases.length
-       ? `<ol class="phase-list" role="list">
-    ${p.phases
-      .map(
-        (phase, index) => `
-     <li class="phase-row" data-phase-id="${E(phase.id)}">
-      ${canReorder ? `<button type="button" class="phase-handle" aria-label="${index + 1}番目、${E(phase.name)}の並べ替え" aria-describedby="phase-sort-help" aria-keyshortcuts="ArrowUp ArrowDown"><span aria-hidden="true"></span></button>` : ''}
-      <button type="button" class="phase-select" data-action="phase" data-id="${E(phase.id)}">
-       <span class="phase-position" aria-hidden="true">${String(index + 1).padStart(2, '0')}</span>
-       <strong>${E(phase.name)}</strong>
-       ${chip(phaseState(p, phase.id))}
-       <span class="phase-chevron" aria-hidden="true">›</span>
-      </button>
-     </li>`,
-      )
-      .join('')}
-   </ol>`
-       : empty('工程を追加してください')
-   }
-  </section>`
+    <label>
+      {label}
+      <input name={name} type={type} defaultValue={val} required={required} />
+    </label>
+  );
+}
+function area(name: string, label: string, val = '', cls = '') {
+  return (
+    <label>
+      {label}
+      <textarea name={name} className={cls} defaultValue={val} />
+    </label>
+  );
+}
+function select(name: string, label: string, options: string[][], val: string | string[], multiple = false) {
+  return (
+    <label>
+      {label}
+      <select name={name} multiple={multiple} defaultValue={val}>
+        {options.map(([key, text]) => (
+          <option key={key} value={key}>
+            {text}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+let formRevision = 0;
+function mountFields(body: ReactNode) {
+  formRevision++;
+  flushSync(() => formRoot.render(<Fragment key={formRevision}>{body}</Fragment>));
+}
+function WorkspacePage() {
+  if (workspaceError)
+    return (
+      <>
+        <section className="card">
+          <h1>プロジェクト</h1>
+          <p className="notice">{workspaceError}</p>
+          {btn('再試行', 'workspace')}
+        </section>
+      </>
+    );
+  if (!workspace)
+    return (
+      <>
+        <section className="card">
+          <h1>WD Studio</h1>
+          <p>ログインしてプロジェクトを開きます。</p>
+          <a className="btn primary" href="/auth/login">
+            ログイン
+          </a>
+        </section>
+      </>
+    );
+  const projects = nonEmpty(
+    workspace.projects.map((item) => (
+      <>
+        <div className="list-row">
+          <div>
+            <strong>{item.name}</strong> {chip(roleName(item.role))}
+          </div>
+          {btn('開く', 'shared-open', item.id)}
+        </div>
+      </>
+    )),
+  );
+  const invitations = nonEmpty(
+    workspace.invitations.map((item) => (
+      <>
+        <div className="list-row">
+          <div>
+            {item.name} {chip(roleName(item.role))}
+          </div>
+          {btn('招待を承認', 'shared-accept', item.id)}
+        </div>
+      </>
+    )),
+  );
+  return (
+    <>
+      {head(
+        '',
+        'プロジェクト',
+        workspace.email,
+        <>
+          {btn('新規プロジェクト', 'new-project', '', 'primary')}
+          {btn('JSONから作成', 'import')}
+          {btn('ログアウト', 'shared-logout')}
+        </>,
+      )}
+      <section className="card">
+        <h2>プロジェクト一覧</h2>
+        {projects || empty('プロジェクトがありません。')}
+      </section>
+      <section className="card space">
+        <h2>届いた招待</h2>
+        {invitations || empty('現在、有効な招待はありません。')}
+      </section>
+      {processTemplateSection(workspace.processTemplates, 'shared-template-remove')}
+    </>
   );
 }
 
-function phaseDetailPage() {
+function SharingPage() {
+  const allowed = managedRoles();
+  const members = nonEmpty(
+    requireSharing().members.map((member) => (
+      <>
+        <div className="list-row">
+          <div>
+            {member.email} {chip(roleName(member.role))}
+          </div>
+          {allowed.includes(member.role) ? (
+            <>
+              <div className="actions">
+                {btn('権限を変更', 'shared-role', member.id)}
+                {btn('共有を解除', 'shared-remove', member.id, 'danger')}
+              </div>
+            </>
+          ) : (
+            ''
+          )}
+        </div>
+      </>
+    )),
+  );
+  const invitations = nonEmpty(
+    requireSharing().invitations.map((invitation) => (
+      <>
+        <div className="list-row">
+          <div>
+            {invitation.email} {chip(roleName(invitation.role))}
+          </div>
+          {allowed.includes(invitation.role) ? btn('招待を取り消す', 'shared-revoke', invitation.id) : ''}
+        </div>
+      </>
+    )),
+  );
+  return (
+    <>
+      {head('', 'プロジェクト共有', p.name, btn('招待する', 'shared-invite', '', 'primary'))}
+      <section className="card sharing-list">
+        <h2>メンバー</h2>
+        {members}
+      </section>
+      <section className="card space sharing-list">
+        <h2>承認待ちの招待</h2>
+        {invitations || empty('現在、有効な招待はありません。')}
+      </section>
+    </>
+  );
+}
+
+function ProcessPage() {
+  const canReorder = mayEdit() && p.phases.length > 1;
+  const actions = (
+    <>
+      {btn('＋ 工程', 'edit-phase', '', 'primary')}
+      {mayEdit() && p.phases.length ? btn('テンプレートとして保存', 'save-process-template') : ''}
+    </>
+  );
+  return (
+    <>
+      {head(
+        'PROCESS DESIGN',
+        '開発プロセス',
+        '工程の目的や手順を確認し、プロジェクトに合わせて工程を編集します。',
+        actions,
+      )}
+      <section className="card" aria-labelledby="phase-list-title">
+        <h2 id="phase-list-title">工程一覧</h2>
+        {canReorder ? (
+          <>
+            <p id="phase-sort-help" className="muted">
+              ハンドルをドラッグして並べ替えます。キーボードではハンドルにフォーカスして上下キーで移動できます。
+            </p>
+          </>
+        ) : (
+          ''
+        )}
+        {p.phases.length ? (
+          <>
+            <ol
+              onPointerDown={startDrag}
+              onPointerMove={moveDrag}
+              onPointerUp={finishDrag}
+              onPointerCancel={cancelDrag}
+              onLostPointerCapture={cancelDrag}
+              className="phase-list"
+              role="list"
+            >
+              {nonEmpty(
+                p.phases.map((phase, index) => (
+                  <>
+                    <li className="phase-row" data-phase-id={phase.id}>
+                      {canReorder ? (
+                        <>
+                          <button
+                            type="button"
+                            className="phase-handle"
+                            aria-label={`${index + 1}番目、${phase.name}の並べ替え`}
+                            aria-describedby="phase-sort-help"
+                            aria-keyshortcuts="ArrowUp ArrowDown"
+                          >
+                            <span aria-hidden="true"></span>
+                          </button>
+                        </>
+                      ) : (
+                        ''
+                      )}
+                      <button
+                        type="button"
+                        className="phase-select"
+                        onClick={() => dispatchAction('phase', phase.id)}
+                        data-action="phase"
+                        data-id={phase.id}
+                      >
+                        <span className="phase-position" aria-hidden="true">
+                          {String(index + 1).padStart(2, '0')}
+                        </span>
+                        <strong>{phase.name}</strong>
+                        {chip(phaseState(p, phase.id))}
+                        <span className="phase-chevron" aria-hidden="true">
+                          ›
+                        </span>
+                      </button>
+                    </li>
+                  </>
+                )),
+              )}
+            </ol>
+          </>
+        ) : (
+          empty('工程を追加してください')
+        )}
+      </section>
+    </>
+  );
+}
+
+function PhaseDetailPage() {
   const ph = p.phases.find((phase) => phase.id === selected);
-  if (!ph) return processPage();
-  return `
-  <div class="actions phase-back">${btn('← 工程一覧に戻る', 'phase-list')}</div>
-  <section class="card phase-detail" aria-labelledby="phase-detail-title">
-   <div class="page-head">
-    <div>
-     <div class="eyebrow">PHASE GUIDE</div>
-     <h1 id="phase-detail-title" tabindex="-1">${E(ph.name)} ${chip(phaseState(p, ph.id))}</h1>
-    </div>
-    <div class="actions">${btn('編集', 'edit-phase', ph.id)}${btn('削除', 'delete-phase', ph.id, 'danger')}</div>
-   </div>
-   <div class="guide-block"><h2>目的 / WHY</h2><p>${E(ph.why) || '未設定'}</p></div>
-   <div class="guide-block"><h2>進め方 / HOW</h2><p>${E(ph.how) || '未設定'}</p></div>
-   <div class="guide-block">
-    <h2>成果物 / OUTPUT</h2>
-    <p>${E(ph.artifact) || '指定なし'}${ph.outline ? `<br><span class="muted">記載項目：${E(ph.outline)}</span>` : ''}</p>
-    ${p.artifacts
-      .filter((a) => a.phaseId === ph.id)
-      .map(
-        (a) =>
-          `<div class="list-row"><span>${E(a.name)} ${chip(a.status)}</span>${btn('編集', 'edit-artifact', a.id)}</div>`,
-      )
-      .join('')}
-    ${btn('＋ 成果物', 'new-artifact', ph.id)}
-    ${phaseDocumentPanel(ph)}
-   </div>
-   <div class="guide-block"><h2>完了条件 / CHECK</h2><p>${E(ph.check) || '未設定'}</p></div>
-   <div class="guide-block">
-    <h2>実行依存・検証関係</h2>
-    <p>先行工程：${E(ph.depends.map(phaseName).join('、') || 'なし')}</p>
-    <p>検証対象：${E(ph.verifies.map(phaseName).join('、') || 'なし')}</p>
-   </div>
-   <div class="guide-block">
-    <h2>関連タスク</h2>
-    ${p.tasks
-      .filter((t) => t.phaseId === ph.id)
-      .map(
-        (t) =>
-          `<div class="list-row"><span>${E(t.name)} ${chip(t.status)}</span>${btn('編集', 'edit-task', t.id)}</div>`,
-      )
-      .join('')}
-    ${btn('＋ タスク', 'new-task', ph.id)}
-   </div>
-  </section>`;
+  if (!ph) return <ProcessPage />;
+  return (
+    <>
+      <div className="actions phase-back">{btn('← 工程一覧に戻る', 'phase-list')}</div>
+      <section className="card phase-detail" aria-labelledby="phase-detail-title">
+        <div className="page-head">
+          <div>
+            <div className="eyebrow">PHASE GUIDE</div>
+            <h1 id="phase-detail-title" tabIndex={-1}>
+              {ph.name} {chip(phaseState(p, ph.id))}
+            </h1>
+          </div>
+          <div className="actions">
+            {btn('編集', 'edit-phase', ph.id)}
+            {btn('削除', 'delete-phase', ph.id, 'danger')}
+          </div>
+        </div>
+        <div className="guide-block">
+          <h2>目的 / WHY</h2>
+          <p>{ph.why || '未設定'}</p>
+        </div>
+        <div className="guide-block">
+          <h2>進め方 / HOW</h2>
+          <p>{ph.how || '未設定'}</p>
+        </div>
+        <div className="guide-block">
+          <h2>成果物 / OUTPUT</h2>
+          <p>
+            {ph.artifact || '指定なし'}
+            {ph.outline ? (
+              <>
+                <br />
+                <span className="muted">記載項目：{ph.outline}</span>
+              </>
+            ) : (
+              ''
+            )}
+          </p>
+          {nonEmpty(
+            p.artifacts
+              .filter((a) => a.phaseId === ph.id)
+              .map((a) => (
+                <>
+                  <div className="list-row">
+                    <span>
+                      {a.name} {chip(a.status)}
+                    </span>
+                    {btn('編集', 'edit-artifact', a.id)}
+                  </div>
+                </>
+              )),
+          )}
+          {btn('＋ 成果物', 'new-artifact', ph.id)}
+          {phaseDocumentPanel(ph)}
+        </div>
+        <div className="guide-block">
+          <h2>完了条件 / CHECK</h2>
+          <p>{ph.check || '未設定'}</p>
+        </div>
+        <div className="guide-block">
+          <h2>実行依存・検証関係</h2>
+          <p>先行工程：{ph.depends.map(phaseName).join('、') || 'なし'}</p>
+          <p>検証対象：{ph.verifies.map(phaseName).join('、') || 'なし'}</p>
+        </div>
+        <div className="guide-block">
+          <h2>関連タスク</h2>
+          {nonEmpty(
+            p.tasks
+              .filter((t) => t.phaseId === ph.id)
+              .map((t) => (
+                <>
+                  <div className="list-row">
+                    <span>
+                      {t.name} {chip(t.status)}
+                    </span>
+                    {btn('編集', 'edit-task', t.id)}
+                  </div>
+                </>
+              )),
+          )}
+          {btn('＋ タスク', 'new-task', ph.id)}
+        </div>
+      </section>
+    </>
+  );
 }
 
 function showPhaseList() {
@@ -709,7 +922,7 @@ async function savePhaseOrder(phases: Phase[], id: string) {
   row?.querySelector<HTMLElement>('.phase-handle')?.focus();
 }
 
-$('#main').addEventListener('pointerdown', (event) => {
+function startDrag(event: React.PointerEvent<HTMLOListElement>) {
   const handle = (event.target as Element).closest<HTMLElement>('.phase-handle');
   if (!handle || phaseDrag || !event.isPrimary || event.button !== 0) return;
   const source = handle.closest<HTMLElement>('.phase-row');
@@ -723,9 +936,9 @@ $('#main').addEventListener('pointerdown', (event) => {
     y: event.clientY,
   };
   handle.setPointerCapture(event.pointerId);
-});
+}
 
-$('#main').addEventListener('pointermove', (event) => {
+function moveDrag(event: React.PointerEvent<HTMLOListElement>) {
   const drag = phaseDrag;
   if (!drag || drag.pointerId !== event.pointerId) return;
   if (!drag.active) {
@@ -737,9 +950,9 @@ $('#main').addEventListener('pointermove', (event) => {
   drag.x = event.clientX;
   drag.y = event.clientY;
   updatePhaseDrop(drag);
-});
+}
 
-$('#main').addEventListener('pointerup', (event) => {
+function finishDrag(event: React.PointerEvent<HTMLOListElement>) {
   const drag = phaseDrag;
   if (!drag || drag.pointerId !== event.pointerId) return;
   if (drag.active) {
@@ -753,14 +966,11 @@ $('#main').addEventListener('pointerup', (event) => {
   if (!target) return;
   const before = target.position === 'before' ? target.row : target.row.nextElementSibling;
   savePhaseOrder(moveItemBefore(p.phases, id, (before as HTMLElement | null)?.dataset.phaseId ?? null), id);
-});
-
-for (const type of ['pointercancel', 'lostpointercapture'] as const) {
-  $('#main').addEventListener(type, (event) => {
-    if (phaseDrag?.pointerId === event.pointerId) clearPhaseDrag();
-  });
 }
 
+function cancelDrag(event: React.PointerEvent<HTMLOListElement>) {
+  if (phaseDrag?.pointerId === event.pointerId) clearPhaseDrag();
+}
 window.addEventListener('blur', clearPhaseDrag);
 document.addEventListener('keydown', (event) => {
   if (phaseDrag && event.key === 'Escape') {
@@ -775,35 +985,125 @@ document.addEventListener('keydown', (event) => {
   savePhaseOrder(moveItem(p.phases, id, event.key === 'ArrowUp' ? -1 : 1), id);
 });
 
-function tasksPage() {
+function TasksPage() {
   const ts = p.tasks.filter((t) => !filter || t.phaseId === filter);
   return (
-    head(
-      'WORK BREAKDOWN',
-      'タスク・WBS',
-      '工程に紐づく作業を担当者・期日・進捗で管理します。',
-      btn('＋ タスク', 'new-task', filter || selected || '', 'primary'),
-    ) +
-    `<section class="card"><div class="page-head"><div class="actions">${btn('一覧', 'task-view', 'table', taskView === 'table' ? 'primary' : '')}${btn('ボード', 'task-view', 'board', taskView === 'board' ? 'primary' : '')}</div><label>工程フィルター<select id="filter"><option value="">すべて</option>${p.phases.map((ph) => `<option value="${E(ph.id)}" ${filter === ph.id ? 'selected' : ''}>${E(ph.name)}</option>`).join('')}</select></label></div>${
-      taskView === 'table'
-        ? `<div class="table-wrap"><table><thead><tr><th>タスク名</th><th>工程</th><th>担当者</th><th>開始日</th><th>終了日</th><th>状態</th><th>操作</th></tr></thead><tbody>${ts.map((t) => `<tr><td>${E(t.name)}</td><td>${E(phaseName(t.phaseId))}</td><td>${E(t.owner || '未割当')}</td><td>${E(t.start || '—')}</td><td>${E(t.end || '—')}</td><td>${chip(t.status)}</td><td>${btn('編集', 'edit-task', t.id)} ${btn('削除', 'delete-task', t.id, 'danger')}</td></tr>`).join('')}</tbody></table></div>${ts.length ? '' : empty('タスクがありません')}`
-        : `<div class="kanban">${statuses
-            .map(
-              (s) =>
-                `<div class="lane"><h3>${s} (${ts.filter((t) => t.status === s).length})</h3>${ts
-                  .filter((t) => t.status === s)
-                  .map(
-                    (t) =>
-                      `<button class="task-card" data-action="edit-task" data-id="${E(t.id)}"><strong>${E(t.name)}</strong><div class="muted">${E(phaseName(t.phaseId))} · ${E(t.owner || '未割当')}</div><div class="muted">${E(t.end || '期日なし')}</div></button>`,
-                  )
-                  .join('')}</div>`,
-            )
-            .join('')}</div>`
-    }</section>`
+    <>
+      {head(
+        'WORK BREAKDOWN',
+        'タスク・WBS',
+        '工程に紐づく作業を担当者・期日・進捗で管理します。',
+        btn('＋ タスク', 'new-task', filter || selected || '', 'primary'),
+      )}
+      <section className="card">
+        <div className="page-head">
+          <div className="actions">
+            {btn('一覧', 'task-view', 'table', taskView === 'table' ? 'primary' : '')}
+            {btn('ボード', 'task-view', 'board', taskView === 'board' ? 'primary' : '')}
+          </div>
+          <label>
+            工程フィルター
+            <select
+              id="filter"
+              value={filter}
+              onChange={(event) => {
+                filter = event.currentTarget.value;
+                render();
+              }}
+            >
+              <option value="">すべて</option>
+              {nonEmpty(
+                p.phases.map((ph) => (
+                  <>
+                    <option value={ph.id}>{ph.name}</option>
+                  </>
+                )),
+              )}
+            </select>
+          </label>
+        </div>
+        {taskView === 'table' ? (
+          <>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>タスク名</th>
+                    <th>工程</th>
+                    <th>担当者</th>
+                    <th>開始日</th>
+                    <th>終了日</th>
+                    <th>状態</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {nonEmpty(
+                    ts.map((t) => (
+                      <>
+                        <tr>
+                          <td>{t.name}</td>
+                          <td>{phaseName(t.phaseId)}</td>
+                          <td>{t.owner || '未割当'}</td>
+                          <td>{t.start || '—'}</td>
+                          <td>{t.end || '—'}</td>
+                          <td>{chip(t.status)}</td>
+                          <td>
+                            {btn('編集', 'edit-task', t.id)} {btn('削除', 'delete-task', t.id, 'danger')}
+                          </td>
+                        </tr>
+                      </>
+                    )),
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {ts.length ? '' : empty('タスクがありません')}
+          </>
+        ) : (
+          <>
+            <div className="kanban">
+              {nonEmpty(
+                statuses.map((s) => (
+                  <>
+                    <div className="lane">
+                      <h3>
+                        {s} ({ts.filter((t) => t.status === s).length})
+                      </h3>
+                      {nonEmpty(
+                        ts
+                          .filter((t) => t.status === s)
+                          .map((t) => (
+                            <>
+                              <button
+                                className="task-card"
+                                disabled={!mayEdit()}
+                                onClick={() => dispatchAction('edit-task', t.id)}
+                                data-action="edit-task"
+                                data-id={t.id}
+                              >
+                                <strong>{t.name}</strong>
+                                <div className="muted">
+                                  {phaseName(t.phaseId)} · {t.owner || '未割当'}
+                                </div>
+                                <div className="muted">{t.end || '期日なし'}</div>
+                              </button>
+                            </>
+                          )),
+                      )}
+                    </div>
+                  </>
+                )),
+              )}
+            </div>
+          </>
+        )}
+      </section>
+    </>
   );
 }
 const day = (s: string) => Date.parse(s) / 86400000;
-function schedule() {
+function SchedulePage() {
   const ts = p.tasks.filter((t) => t.start && t.end),
     sorted = [...ts].sort((a, b) => a.start.localeCompare(b.start));
   const min = ts.length ? Math.min(...ts.map((t) => day(t.start))) : day(dateOffset(0)),
@@ -811,77 +1111,261 @@ function schedule() {
     span = Math.max(7, max - min);
   const fmt = (n: number) => new Date(n * 86400000).toISOString().slice(0, 10);
   return (
-    head(
-      'TIMELINE',
-      'スケジュール',
-      '日付付きのタスクをガントチャートで表示。バーを押すと編集できます。',
-      btn('タスクを編集', 'nav', 'tasks', 'primary'),
-    ) +
-    `<section class="card"><h2>ガントチャート</h2>${ts.length ? `<div class="table-wrap"><div class="gantt"><div class="muted">タスク / 担当</div><div class="date-axis">${[0, 0.25, 0.5, 0.75, 1].map((f) => `<span>${fmt(min + Math.floor((span - 1) * f))}</span>`).join('')}</div>${sorted.map((t) => `<div class="gantt-label">${E(t.name)}<div class="muted">${E(t.owner || '未割当')}</div></div><div class="timeline"><button class="period ${t.status === '完了' ? 'done' : t.status === 'レビュー待ち' ? 'review' : ''}" style="left:${(100 * (day(t.start) - min)) / span}%;width:${(100 * (day(t.end) - day(t.start) + 1)) / span}%" data-action="edit-task" data-id="${E(t.id)}" aria-label="${E(t.name + ' ' + t.start + '〜' + t.end)}" title="${E(t.start + '〜' + t.end)}"></button></div>`).join('')}</div></div>` : empty('開始日・終了日を両方設定したタスクがありません')}<h2 class="space">未スケジュール (${p.tasks.length - ts.length})</h2>${
-      p.tasks
-        .filter((t) => !t.start || !t.end)
-        .map((t) => `<div class="list-row">${E(t.name)}${btn('日程設定', 'edit-task', t.id)}</div>`)
-        .join('') || empty('全タスクに日程が設定されています')
-    }</section>`
+    <>
+      {head(
+        'TIMELINE',
+        'スケジュール',
+        '日付付きのタスクをガントチャートで表示。バーを押すと編集できます。',
+        btn('タスクを編集', 'nav', 'tasks', 'primary'),
+      )}
+      <section className="card">
+        <h2>ガントチャート</h2>
+        {ts.length ? (
+          <>
+            <div className="table-wrap">
+              <div className="gantt">
+                <div className="muted">タスク / 担当</div>
+                <div className="date-axis">
+                  {nonEmpty(
+                    [0, 0.25, 0.5, 0.75, 1].map((f) => (
+                      <>
+                        <span>{fmt(min + Math.floor((span - 1) * f))}</span>
+                      </>
+                    )),
+                  )}
+                </div>
+                {nonEmpty(
+                  sorted.map((t) => (
+                    <>
+                      <div className="gantt-label">
+                        {t.name}
+                        <div className="muted">{t.owner || '未割当'}</div>
+                      </div>
+                      <div className="timeline">
+                        <button
+                          className={`period ${t.status === '完了' ? 'done' : t.status === 'レビュー待ち' ? 'review' : ''}`}
+                          style={{
+                            left: (100 * (day(t.start) - min)) / span + '%',
+                            width: (100 * (day(t.end) - day(t.start) + 1)) / span + '%',
+                          }}
+                          disabled={!mayEdit()}
+                          onClick={() => dispatchAction('edit-task', t.id)}
+                          data-action="edit-task"
+                          data-id={t.id}
+                          aria-label={t.name + ' ' + t.start + '〜' + t.end}
+                          title={t.start + '〜' + t.end}
+                        ></button>
+                      </div>
+                    </>
+                  )),
+                )}
+              </div>
+            </div>
+          </>
+        ) : (
+          empty('開始日・終了日を両方設定したタスクがありません')
+        )}
+        <h2 className="space">未スケジュール ({p.tasks.length - ts.length})</h2>
+        {nonEmpty(
+          p.tasks
+            .filter((t) => !t.start || !t.end)
+            .map((t) => (
+              <>
+                <div className="list-row">
+                  {t.name}
+                  {btn('日程設定', 'edit-task', t.id)}
+                </div>
+              </>
+            )),
+        ) || empty('全タスクに日程が設定されています')}
+      </section>
+    </>
   );
 }
-function artifactsPage() {
+function ArtifactsPage() {
   return (
-    head(
-      'DELIVERABLES',
-      '成果物',
-      'Markdownによる作成、外部ストレージへの参照リンク、承認状態を管理します。',
-      btn('自動生成', 'nav', 'documents') + btn('＋ 成果物', 'new-artifact', selected || '', 'primary'),
-    ) +
-    `<div class="stack">${p.artifacts.map((a) => `<section class="card"><div class="page-head"><div><div class="eyebrow">${E(phaseName(a.phaseId))}</div><h2>${E(a.name)} ${chip(a.status)}</h2><p class="muted">${E(providers[a.provider])} · ${E(taskName(a.taskId))}</p></div><div class="actions">${btn('編集', 'edit-artifact', a.id)}${btn('MD出力', 'export-md', a.id)}${btn('削除', 'delete-artifact', a.id, 'danger')}</div></div>${safeUrl(a.url) ? `<p><a href="${E(safeUrl(a.url))}" target="_blank" rel="noopener noreferrer">外部成果物を開く</a></p>` : ''}<div class="artifact-body">${E(a.body || '（本文なし）')}</div>${a.related.length ? `<p class="muted space">関連成果物：${E(a.related.map(artifactName).join('、'))}</p>` : ''}</section>`).join('') || empty('成果物がありません')}</div>`
+    <>
+      {head(
+        'DELIVERABLES',
+        '成果物',
+        'Markdownによる作成、外部ストレージへの参照リンク、承認状態を管理します。',
+        <>
+          {btn('自動生成', 'nav', 'documents')}
+          {btn('＋ 成果物', 'new-artifact', selected || '', 'primary')}
+        </>,
+      )}
+      <div className="stack">
+        {nonEmpty(
+          p.artifacts.map((a) => (
+            <>
+              <section className="card">
+                <div className="page-head">
+                  <div>
+                    <div className="eyebrow">{phaseName(a.phaseId)}</div>
+                    <h2>
+                      {a.name} {chip(a.status)}
+                    </h2>
+                    <p className="muted">
+                      {providers[a.provider]} · {taskName(a.taskId)}
+                    </p>
+                  </div>
+                  <div className="actions">
+                    {btn('編集', 'edit-artifact', a.id)}
+                    {btn('MD出力', 'export-md', a.id)}
+                    {btn('削除', 'delete-artifact', a.id, 'danger')}
+                  </div>
+                </div>
+                {safeUrl(a.url) ? (
+                  <>
+                    <p>
+                      <a href={safeUrl(a.url)} target="_blank" rel="noopener noreferrer">
+                        外部成果物を開く
+                      </a>
+                    </p>
+                  </>
+                ) : (
+                  ''
+                )}
+                <div className="artifact-body">{a.body || '（本文なし）'}</div>
+                {a.related.length ? (
+                  <>
+                    <p className="muted space">関連成果物：{a.related.map(artifactName).join('、')}</p>
+                  </>
+                ) : (
+                  ''
+                )}
+              </section>
+            </>
+          )),
+        ) || empty('成果物がありません')}
+      </div>
+    </>
   );
 }
-function quality() {
+function QualityPage() {
   const pairs = p.phases.flatMap((ph) => ph.verifies.map((id) => [phaseName(id), ph.name]));
   return (
-    head(
-      'VERIFICATION',
-      '品質・検証',
-      'V字モデルの対応関係、成果物の承認状況、依存関係の警告を確認します。',
-      btn('テスト管理・報告書', 'nav', 'documents', 'primary'),
-    ) +
-    `<div class="split"><section class="card"><h2>設計・テストの検証関係</h2><div class="vmodel">${pairs.map(([a, b]) => `<div class="vpair"><div class="vnode">${E(a)}</div><div class="vline">← 検証</div><div class="vnode">${E(b)}</div></div>`).join('') || empty('検証関係がありません')}</div><h2 class="space">依存関係の警告</h2>${
-      warnings(p)
-        .map((w) => `<div class="notice">${E(w)}</div>`)
-        .join('') || empty('警告なし')
-    }</section><section class="card"><h2>未承認の成果物</h2>${
-      p.artifacts
-        .filter((a) => a.status !== '承認済')
-        .map(
-          (a) =>
-            `<div class="list-row"><div>${E(a.name)}<div class="muted">${E(phaseName(a.phaseId))} ${chip(a.status)}</div></div>${btn('確認', 'edit-artifact', a.id)}</div>`,
-        )
-        .join('') || empty('未承認成果物なし')
-    }<p class="muted space">承認状態は利用者が手動で設定します。権限管理・正式な承認履歴は未実装です。</p></section></div>`
+    <>
+      {head(
+        'VERIFICATION',
+        '品質・検証',
+        'V字モデルの対応関係、成果物の承認状況、依存関係の警告を確認します。',
+        btn('テスト管理・報告書', 'nav', 'documents', 'primary'),
+      )}
+      <div className="split">
+        <section className="card">
+          <h2>設計・テストの検証関係</h2>
+          <div className="vmodel">
+            {nonEmpty(
+              pairs.map(([a, b]) => (
+                <>
+                  <div className="vpair">
+                    <div className="vnode">{a}</div>
+                    <div className="vline">← 検証</div>
+                    <div className="vnode">{b}</div>
+                  </div>
+                </>
+              )),
+            ) || empty('検証関係がありません')}
+          </div>
+          <h2 className="space">依存関係の警告</h2>
+          {nonEmpty(
+            warnings(p).map((w) => (
+              <>
+                <div className="notice">{w}</div>
+              </>
+            )),
+          ) || empty('警告なし')}
+        </section>
+        <section className="card">
+          <h2>未承認の成果物</h2>
+          {nonEmpty(
+            p.artifacts
+              .filter((a) => a.status !== '承認済')
+              .map((a) => (
+                <>
+                  <div className="list-row">
+                    <div>
+                      {a.name}
+                      <div className="muted">
+                        {phaseName(a.phaseId)} {chip(a.status)}
+                      </div>
+                    </div>
+                    {btn('確認', 'edit-artifact', a.id)}
+                  </div>
+                </>
+              )),
+          ) || empty('未承認成果物なし')}
+          <p className="muted space">
+            承認状態は利用者が手動で設定します。権限管理・正式な承認履歴は未実装です。
+          </p>
+        </section>
+      </div>
+    </>
   );
 }
-function settings() {
+function SettingsPage() {
   return (
-    head('WORKSPACE SETTINGS', '設定・外部連携', '保存先とJSONバックアップを管理できます。') +
-    `<div class="stack"><section class="card"><h2>プロジェクト</h2><div class="setting-row"><div><strong>${E(p.name)}</strong><div class="muted">現在のワークスペース</div></div>${btn('名称変更', 'rename')}</div><div class="setting-row"><div><strong>新しいプロジェクト</strong><div class="muted">標準ウォーターフォール・V字モデル・空の定義から開始</div></div>${btn('作成', 'new-project', '', 'primary')}</div><div class="setting-row"><div><strong>JSONバックアップ</strong><div class="muted">全工程・タスク・成果物を移行・復元</div></div><div class="actions">${btn('出力', 'export')}${btn('読み込み', 'import')}</div></div></section><section class="card"><h2>外部サービス参照</h2><p class="muted">現在はURLの登録・外部ファイルを開く機能のみ。OAuth、APIによるファイル作成・同期は未実装です。</p>${Object.entries(
-      providers,
-    )
-      .filter(([k]) => k !== 'local')
-      .map(
-        ([k, v]) =>
-          `<div class="setting-row"><strong>${E(v)}</strong><span class="chip">URL参照のみ</span></div>`,
-      )
-      .join(
-        '',
-      )}</section>${sharedMode ? '' : localProcessTemplateSection()}<section class="card"><h2>OSS情報</h2><p>WD Studio v0.1.4 / MIT License</p><p class="muted">Waterfall Development Studio（WDS）は、統合的ウォーターフォール開発ツールです。</p></section></div>`
+    <>
+      {head('WORKSPACE SETTINGS', '設定・外部連携', '保存先とJSONバックアップを管理できます。')}
+      <div className="stack">
+        <section className="card">
+          <h2>プロジェクト</h2>
+          <div className="setting-row">
+            <div>
+              <strong>{p.name}</strong>
+              <div className="muted">現在のワークスペース</div>
+            </div>
+            {btn('名称変更', 'rename')}
+          </div>
+          <div className="setting-row">
+            <div>
+              <strong>新しいプロジェクト</strong>
+              <div className="muted">標準ウォーターフォール・V字モデル・空の定義から開始</div>
+            </div>
+            {btn('作成', 'new-project', '', 'primary')}
+          </div>
+          <div className="setting-row">
+            <div>
+              <strong>JSONバックアップ</strong>
+              <div className="muted">全工程・タスク・成果物を移行・復元</div>
+            </div>
+            <div className="actions">
+              {btn('出力', 'export')}
+              {btn('読み込み', 'import')}
+            </div>
+          </div>
+        </section>
+        <section className="card">
+          <h2>外部サービス参照</h2>
+          <p className="muted">
+            現在はURLの登録・外部ファイルを開く機能のみ。OAuth、APIによるファイル作成・同期は未実装です。
+          </p>
+          {nonEmpty(
+            Object.entries(providers)
+              .filter(([k]) => k !== 'local')
+              .map(([k, v]) => (
+                <>
+                  <div className="setting-row">
+                    <strong>{v}</strong>
+                    <span className="chip">URL参照のみ</span>
+                  </div>
+                </>
+              )),
+          )}
+        </section>
+        {sharedMode ? '' : localProcessTemplateSection()}
+        <section className="card">
+          <h2>OSS情報</h2>
+          <p>WD Studio v0.1.4 / MIT License</p>
+          <p className="muted">
+            Waterfall Development Studio（WDS）は、統合的ウォーターフォール開発ツールです。
+          </p>
+        </section>
+      </div>
+    </>
   );
 }
-const inp = (name: string, label: string, val = '', type = 'text', required = false) =>
-  `<label>${E(label)}<input name="${name}" type="${type}" value="${E(val)}" ${required ? 'required' : ''}></label>`;
-const area = (name: string, label: string, val = '', cls = '') =>
-  `<label>${E(label)}<textarea name="${name}" class="${cls}">${E(val)}</textarea></label>`;
-const select = (name: string, label: string, options: string[][], val: string | string[], multiple = false) =>
-  `<label>${E(label)}<select name="${name}" ${multiple ? 'multiple' : ''}>${options.map(([k, v]) => `<option value="${E(k)}" ${(multiple ? (val ?? []).includes(k) : val === k) ? 'selected' : ''}>${E(v)}</option>`).join('')}</select></label>`;
 const opts = (arr: { id: string; name: string }[]) => arr.map((x) => [x.id, x.name]);
 const simple = (arr: string[]) => arr.map((x) => [x, x]);
 function textFields(form: FormData) {
@@ -892,7 +1376,7 @@ type DraftControl = (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)
   options?: HTMLOptionsCollection;
   multiple?: boolean;
 };
-const editor = (title: string, body: string, save: SaveDialog | null) => ({ title, body, save });
+const editor = (title: string, body: ReactNode, save: SaveDialog | null) => ({ title, body, save });
 type Comparison = { mine: unknown; label: string; mineText?: string };
 type DialogState = {
   generation?: number;
@@ -914,7 +1398,7 @@ function openDialog(
 ) {
   const { title, body, save } = build(p);
   $('#dialogTitle').textContent = title;
-  $('#dialogBody').innerHTML = body;
+  mountFields(body);
   $('#dialogError').textContent = '';
   dialogSave = save;
   dialogDraft = {
@@ -945,14 +1429,16 @@ function phaseEdit(p: Project, id: string) {
   if (id && !old) throw Error('編集対象は最新版で削除されています。入力はJSONに退避できます。');
   return editor(
     old ? '工程を編集' : '工程を追加',
-    inp('name', '工程名', x.name, 'text', true) +
-      area('why', '目的', x.why) +
-      area('how', '手順・解説', x.how) +
-      inp('artifact', '標準成果物名', x.artifact) +
-      area('outline', '記載項目（／区切り）', x.outline) +
-      area('check', '完了条件', x.check) +
-      select('depends', '先行工程（複数選択可）', others, x.depends, true) +
-      select('verifies', '検証対象工程（複数選択可）', others, x.verifies, true),
+    <>
+      {inp('name', '工程名', x.name, 'text', true)}
+      {area('why', '目的', x.why)}
+      {area('how', '手順・解説', x.how)}
+      {inp('artifact', '標準成果物名', x.artifact)}
+      {area('outline', '記載項目（／区切り）', x.outline)}
+      {area('check', '完了条件', x.check)}
+      {select('depends', '先行工程（複数選択可）', others, x.depends, true)}
+      {select('verifies', '検証対象工程（複数選択可）', others, x.verifies, true)}
+    </>,
     async (f) => {
       const next = {
         ...x,
@@ -989,17 +1475,24 @@ function taskEdit(p: Project, id: string, phid: string) {
   if (id && !old) throw Error('編集対象は最新版で削除されています。入力はJSONに退避できます。');
   return editor(
     old ? 'タスクを編集' : 'タスクを追加',
-    inp('name', 'タスク名', x.name, 'text', true) +
-      select('phaseId', '工程', opts(phases), x.phaseId) +
-      `<div class="form-grid">${inp('owner', '担当者', x.owner)}${select('status', '状態', simple(statuses), x.status)}${inp('start', '開始日', x.start, 'date')}${inp('end', '終了日', x.end, 'date')}</div>` +
-      area('notes', 'メモ・作業手順', x.notes) +
-      select(
+    <>
+      {inp('name', 'タスク名', x.name, 'text', true)}
+      {select('phaseId', '工程', opts(phases), x.phaseId)}
+      <div className="form-grid">
+        {inp('owner', '担当者', x.owner)}
+        {select('status', '状態', simple(statuses), x.status)}
+        {inp('start', '開始日', x.start, 'date')}
+        {inp('end', '終了日', x.end, 'date')}
+      </div>
+      {area('notes', 'メモ・作業手順', x.notes)}
+      {select(
         'depends',
         '先行タスク（複数選択可）',
         opts(p.tasks.filter((y) => y.id !== x.id)),
         x.depends,
         true,
-      ),
+      )}
+    </>,
     async (f) => {
       const next = { ...x, ...textFields(f), depends: f.getAll('depends').map(String) };
       await persist({
@@ -1032,25 +1525,27 @@ function artifactEdit(p: Project, id: string, phid: string) {
   if (id && !old) throw Error('編集対象は最新版で削除されています。入力はJSONに退避できます。');
   return editor(
     old ? '成果物を編集' : '成果物を追加',
-    `<p class="muted">工程：${E(ph.name)}</p>` +
-      inp('name', '成果物名', x.name, 'text', true) +
-      select(
+    <>
+      <p className="muted">工程：{ph.name}</p>
+      {inp('name', '成果物名', x.name, 'text', true)}
+      {select(
         'taskId',
         '関連タスク',
         [['', 'なし'], ...opts(p.tasks.filter((t) => t.phaseId === ph.id))],
         x.taskId,
-      ) +
-      select('status', '承認状態', simple(artifactStatuses), x.status) +
-      select('provider', '保存先・参照先', Object.entries(providers), x.provider) +
-      inp('url', '外部URL（任意）', x.url, 'url') +
-      area('body', 'Markdown本文', x.body, 'body') +
-      select(
+      )}
+      {select('status', '承認状態', simple(artifactStatuses), x.status)}
+      {select('provider', '保存先・参照先', Object.entries(providers), x.provider)}
+      {inp('url', '外部URL（任意）', x.url, 'url')}
+      {area('body', 'Markdown本文', x.body, 'body')}
+      {select(
         'related',
         '関連成果物（複数選択可）',
         opts(p.artifacts.filter((a) => a.id !== x.id)),
         x.related,
         true,
-      ),
+      )}
+    </>,
     async (f) => {
       const next = { ...x, ...textFields(f), related: f.getAll('related').map(String) };
       await persist({
@@ -1073,66 +1568,269 @@ const nextCode = (items: { code: string }[], prefix: string) => {
   while (items.some((x) => x.code === prefix + String(n).padStart(3, '0'))) n++;
   return prefix + String(n).padStart(3, '0');
 };
-function documentsPage() {
+function DocumentsPage() {
   const summary = testSummary(p),
     { counts, total, executed, coverage, passRate, uncovered } = summary;
   return (
-    head(
-      'REQUIREMENTS & TESTS',
-      '文書生成・機能・テスト',
-      '共通データから文書を生成し、機能とテストの情報を管理します。',
-      btn('＋ 機能', 'new-feature', '', 'primary') + btn('＋ テストケース', 'new-case'),
-    ) +
-    `
- ${reportCatalog()}
- <section class="card space"><div class="page-head"><div><h2>機能一覧</h2><p class="muted">要件定義で登録する機能と受入条件。機能IDをテストケースから参照します。</p></div>${btn('＋ 機能', 'new-feature')}</div>${p.features.length ? `<div class="table-wrap"><table><thead><tr><th>機能ID・名称</th><th>利用者・概要</th><th>受入条件</th><th>優先度</th><th>ケース数</th><th>操作</th></tr></thead><tbody>${p.features.map((f) => `<tr><td><strong>${E(f.code)} · ${E(f.name)}</strong></td><td>${E(f.actor)}<div class="muted">${E(f.description)}</div></td><td>${E(f.acceptance || '未設定')}</td><td>${E(f.priority)}</td><td>${p.testCases.filter((t) => t.featureId === f.id).length}</td><td><div class="actions">${btn('編集', 'edit-feature', f.id)}${btn('削除', 'delete-feature', f.id, 'danger')}</div></td></tr>`).join('')}</tbody></table></div>` : empty('機能を登録してください')}</section>
- <section class="card space"><div class="page-head"><div><h2>テスト計画</h2><p class="muted">テストケースとスケジュールは登録済みデータから取得します。</p></div>${btn('計画条件を編集', 'edit-plan')}</div><div class="doc-grid">${[
-   ['テスト環境', 'environment'],
-   ['実施方針', 'approach'],
-   ['終了条件', 'criteria'],
- ]
-   .map(
-     ([n, k]) =>
-       `<div class="doc-tile"><strong>${n}</strong><p class="muted">${E(p.testPlan[k as keyof Project['testPlan']] || '未設定（要確認）')}</p></div>`,
-   )
-   .join('')}</div></section>
- <section class="card space"><div class="page-head"><div><h2>テストケース・実施結果</h2><p class="muted">合格率は合格・不合格のみを分母にします。未実施・実施不能は別集計です。</p></div>${btn('＋ ケース', 'new-case', '', 'primary')}</div><div class="doc-grid metrics-test">${[
-   ['合格', counts['合格']],
-   ['不合格', counts['不合格']],
-   ['未実施', counts['未実施']],
-   ['実施不能', counts['実施不能']],
-   ['合格率', passRate === null ? '—' : passRate + '%'],
-   ['機能へのケース登録率', coverage === null ? '—' : coverage + '%'],
- ]
-   .map(
-     ([n, v]) =>
-       `<div class="doc-tile"><span class="muted">${n}</span><div class="test-number">${v}</div></div>`,
-   )
-   .join(
-     '',
-   )}</div>${uncovered.length ? `<p class="notice space">ケース未登録：${E(uncovered.map((f) => f.code + ' ' + f.name).join('、'))}</p>` : ''}${total ? `<div class="table-wrap space"><table><thead><tr><th>ケースID・名称</th><th>機能・レベル</th><th>期待結果</th><th>担当</th><th>判定・実績</th><th>操作</th></tr></thead><tbody>${p.testCases.map((t) => `<tr><td><strong>${E(t.code)} · ${E(t.name)}</strong></td><td>${E(p.features.find((f) => f.id === t.featureId)?.code)} · ${E(t.level)}</td><td>${E(t.expected)}</td><td>${E(t.owner || '未割当')}</td><td><span class="chip ${t.status === '合格' ? 'done' : t.status === '不合格' ? 'review' : ''}">${E(t.status)}</span><div class="muted">${E(t.actual)} ${E(t.executedOn)}</div></td><td><div class="actions">${btn('結果記録', 'case-result', t.id, 'primary')}${btn('編集', 'edit-case', t.id)}${btn('削除', 'delete-case', t.id, 'danger')}</div></td></tr>`).join('')}</tbody></table></div>` : empty('テストケースを登録してください')}</section>`
+    <>
+      {head(
+        'REQUIREMENTS & TESTS',
+        '文書生成・機能・テスト',
+        '共通データから文書を生成し、機能とテストの情報を管理します。',
+        <>
+          {btn('＋ 機能', 'new-feature', '', 'primary')}
+          {btn('＋ テストケース', 'new-case')}
+        </>,
+      )}
+      {reportCatalog()}
+      <section className="card space">
+        <div className="page-head">
+          <div>
+            <h2>機能一覧</h2>
+            <p className="muted">要件定義で登録する機能と受入条件。機能IDをテストケースから参照します。</p>
+          </div>
+          {btn('＋ 機能', 'new-feature')}
+        </div>
+        {p.features.length ? (
+          <>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>機能ID・名称</th>
+                    <th>利用者・概要</th>
+                    <th>受入条件</th>
+                    <th>優先度</th>
+                    <th>ケース数</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {nonEmpty(
+                    p.features.map((f) => (
+                      <>
+                        <tr>
+                          <td>
+                            <strong>
+                              {f.code} · {f.name}
+                            </strong>
+                          </td>
+                          <td>
+                            {f.actor}
+                            <div className="muted">{f.description}</div>
+                          </td>
+                          <td>{f.acceptance || '未設定'}</td>
+                          <td>{f.priority}</td>
+                          <td>{p.testCases.filter((t) => t.featureId === f.id).length}</td>
+                          <td>
+                            <div className="actions">
+                              {btn('編集', 'edit-feature', f.id)}
+                              {btn('削除', 'delete-feature', f.id, 'danger')}
+                            </div>
+                          </td>
+                        </tr>
+                      </>
+                    )),
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          empty('機能を登録してください')
+        )}
+      </section>
+      <section className="card space">
+        <div className="page-head">
+          <div>
+            <h2>テスト計画</h2>
+            <p className="muted">テストケースとスケジュールは登録済みデータから取得します。</p>
+          </div>
+          {btn('計画条件を編集', 'edit-plan')}
+        </div>
+        <div className="doc-grid">
+          {nonEmpty(
+            [
+              ['テスト環境', 'environment'],
+              ['実施方針', 'approach'],
+              ['終了条件', 'criteria'],
+            ].map(([n, k]) => (
+              <>
+                <div className="doc-tile">
+                  <strong>{n}</strong>
+                  <p className="muted">{p.testPlan[k as keyof Project['testPlan']] || '未設定（要確認）'}</p>
+                </div>
+              </>
+            )),
+          )}
+        </div>
+      </section>
+      <section className="card space">
+        <div className="page-head">
+          <div>
+            <h2>テストケース・実施結果</h2>
+            <p className="muted">合格率は合格・不合格のみを分母にします。未実施・実施不能は別集計です。</p>
+          </div>
+          {btn('＋ ケース', 'new-case', '', 'primary')}
+        </div>
+        <div className="doc-grid metrics-test">
+          {nonEmpty(
+            [
+              ['合格', counts['合格']],
+              ['不合格', counts['不合格']],
+              ['未実施', counts['未実施']],
+              ['実施不能', counts['実施不能']],
+              ['合格率', passRate === null ? '—' : passRate + '%'],
+              ['機能へのケース登録率', coverage === null ? '—' : coverage + '%'],
+            ].map(([n, v]) => (
+              <>
+                <div className="doc-tile">
+                  <span className="muted">{n}</span>
+                  <div className="test-number">{v}</div>
+                </div>
+              </>
+            )),
+          )}
+        </div>
+        {uncovered.length ? (
+          <>
+            <p className="notice space">
+              ケース未登録：{uncovered.map((f) => f.code + ' ' + f.name).join('、')}
+            </p>
+          </>
+        ) : (
+          ''
+        )}
+        {total ? (
+          <>
+            <div className="table-wrap space">
+              <table>
+                <thead>
+                  <tr>
+                    <th>ケースID・名称</th>
+                    <th>機能・レベル</th>
+                    <th>期待結果</th>
+                    <th>担当</th>
+                    <th>判定・実績</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {nonEmpty(
+                    p.testCases.map((t) => (
+                      <>
+                        <tr>
+                          <td>
+                            <strong>
+                              {t.code} · {t.name}
+                            </strong>
+                          </td>
+                          <td>
+                            {p.features.find((f) => f.id === t.featureId)?.code} · {t.level}
+                          </td>
+                          <td>{t.expected}</td>
+                          <td>{t.owner || '未割当'}</td>
+                          <td>
+                            <span
+                              className={`chip ${t.status === '合格' ? 'done' : t.status === '不合格' ? 'review' : ''}`}
+                            >
+                              {t.status}
+                            </span>
+                            <div className="muted">
+                              {t.actual} {t.executedOn}
+                            </div>
+                          </td>
+                          <td>
+                            <div className="actions">
+                              {btn('結果記録', 'case-result', t.id, 'primary')}
+                              {btn('編集', 'edit-case', t.id)}
+                              {btn('削除', 'delete-case', t.id, 'danger')}
+                            </div>
+                          </td>
+                        </tr>
+                      </>
+                    )),
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          empty('テストケースを登録してください')
+        )}
+      </section>
+    </>
   );
 }
 function reportCatalog() {
-  return `<section class="card"><div class="page-head"><div><h2>成果物カタログ <span class="muted">${Object.keys(reportDefs).length}種類</span></h2><p class="muted">登録した共通データを再利用。Markdownとして出力・保存できます。</p></div>${btn('共通データを登録', 'nav', 'data', 'primary')}</div><div class="category-tabs">${Object.entries(
-    documentGroups,
-  )
-    .map(([k, v]) => btn(v, 'report-group', k, reportGroup === k ? 'primary' : ''))
-    .join('')}</div><div class="doc-grid space">${Object.entries(reportDefs)
-    .filter(([k, v]) => v[1] === reportGroup)
-    .map(
-      ([k, v]) =>
-        `<div class="doc-tile"><h3>${E(v[0])}</h3><div class="actions">${btn('プレビュー・保存', 'generate-document', k, 'primary')}${btn('MD出力', 'download-document', k)}</div></div>`,
-    )
-    .join(
-      '',
-    )}</div><p class="muted space">図はMermaid形式で出力します。未入力の情報は推測せず、承認は手動です。</p></section>`;
+  return (
+    <>
+      <section className="card">
+        <div className="page-head">
+          <div>
+            <h2>
+              成果物カタログ <span className="muted">{Object.keys(reportDefs).length}種類</span>
+            </h2>
+            <p className="muted">登録した共通データを再利用。Markdownとして出力・保存できます。</p>
+          </div>
+          {btn('共通データを登録', 'nav', 'data', 'primary')}
+        </div>
+        <div className="category-tabs">
+          {nonEmpty(
+            Object.entries(documentGroups).map(([k, v]) =>
+              btn(v, 'report-group', k, reportGroup === k ? 'primary' : ''),
+            ),
+          )}
+        </div>
+        <div className="doc-grid space">
+          {nonEmpty(
+            Object.entries(reportDefs)
+              .filter(([k, v]) => v[1] === reportGroup)
+              .map(([k, v]) => (
+                <>
+                  <div className="doc-tile">
+                    <h3>{v[0]}</h3>
+                    <div className="actions">
+                      {btn('プレビュー・保存', 'generate-document', k, 'primary')}
+                      {btn('MD出力', 'download-document', k)}
+                    </div>
+                  </div>
+                </>
+              )),
+          )}
+        </div>
+        <p className="muted space">図はMermaid形式で出力します。未入力の情報は推測せず、承認は手動です。</p>
+      </section>
+    </>
+  );
 }
 function phaseDocumentPanel(ph: Phase) {
   const kinds = documentsForPhase(ph);
-  return kinds.length
-    ? `<div class="space"><h3>登録データから作る成果物</h3><div class="actions">${btn('必要なデータを登録', 'phase-data', ph.id, 'primary')}${ph.id === 'p1' ? btn('機能を登録', 'nav', 'documents') : ''}</div><div class="phase-doc-list">${kinds.map((k) => `<div class="list-row"><span>${E(documentKinds[k])}</span>${btn('自動生成', 'phase-document', k)}</div>`).join('')}</div></div>`
-    : '';
+  return kinds.length ? (
+    <>
+      <div className="space">
+        <h3>登録データから作る成果物</h3>
+        <div className="actions">
+          {btn('必要なデータを登録', 'phase-data', ph.id, 'primary')}
+          {ph.id === 'p1' ? btn('機能を登録', 'nav', 'documents') : ''}
+        </div>
+        <div className="phase-doc-list">
+          {nonEmpty(
+            kinds.map((k) => (
+              <>
+                <div className="list-row">
+                  <span>{documentKinds[k]}</span>
+                  {btn('自動生成', 'phase-document', k)}
+                </div>
+              </>
+            )),
+          )}
+        </div>
+      </div>
+    </>
+  ) : (
+    ''
+  );
 }
 function openPhaseData(id: string) {
   const ph = p.phases.find((x) => x.id === id);
@@ -1152,48 +1850,176 @@ function assertUnreferenced(target: string, id: string) {
   const refs = referenceUsers(p, target, id);
   if (refs.length) throw Error('先に関連付けを解除してください：' + refs.join('、'));
 }
-function dataPage() {
+function DataPage() {
   const kinds = Object.entries(recordDefs).filter(([k, d]) => d.group === dataGroup);
   const d = recordDefs[recordKind];
   const rows = d ? recordList(p, recordKind) : [];
   return (
-    head(
-      'SHARED PROJECT DATA',
-      '設計・管理データ',
-      '一度登録した情報を複数の成果物で再利用します。',
-      btn('文書生成', 'nav', 'documents', 'primary'),
-    ) +
-    `<section class="card"><div class="page-head"><div><h2>プロジェクト共通情報</h2><p class="muted">計画書・要件定義書・設計書・リリース計画書で共通利用。</p></div>${btn('共通情報を編集', 'project-info')}</div><div class="doc-grid">${projectFields
-      .filter(([k]) => ['purpose', 'scope', 'architecture', 'releaseDate'].includes(k))
-      .map(
-        ([k, l]) =>
-          `<div class="doc-tile"><strong>${E(l)}</strong><p class="muted">${E(p.projectInfo[k] || '未設定（要確認）')}</p></div>`,
-      )
-      .join(
-        '',
-      )}</div></section><section class="card space"><h2>工程別の登録データ</h2><div class="category-tabs">${Object.entries(
-      documentGroups,
-    )
-      .map(([k, v]) => btn(v, 'data-group', k, dataGroup === k ? 'primary' : ''))
-      .join(
-        '',
-      )}</div>${dataGroup === 'requirements' || dataGroup === 'testing' ? `<p class="muted space">機能・受入条件、テストケース・実績は専用画面で管理します。 ${btn('機能・テストを管理', 'nav', 'documents')}</p>` : ''}<div class="category-tabs space">${kinds.map(([k, v]) => btn(v.name + ' (' + recordList(p, k).length + ')', 'record-kind', k, recordKind === k ? 'primary' : '')).join('')}</div>${d ? `<div class="page-head space"><div><h2>${E(d.name)}一覧</h2><p class="muted">関連先はIDで保存され、名称を変更しても参照は維持されます。</p></div>${btn('＋ ' + d.name, 'new-record', recordKind, 'primary')}</div>${rows.length ? `<div class="table-wrap shared-table"><table><thead><tr><th>ID・名称</th>${d.fields.map(([, l]) => `<th>${E(l)}</th>`).join('')}<th>操作</th></tr></thead><tbody>${rows.map((r, i) => `<tr><td><strong>${E(r.code + ' ' + r.name)}</strong></td>${d.fields.map(([f, , t]) => `<td>${E(t?.startsWith('@') ? recordLabel(p, t.slice(1), r[f]) : r[f] || '未設定')}</td>`).join('')}<td><div class="actions">${btn('編集', 'edit-record', r.id)}${btn('削除', 'delete-record', r.id, 'danger')}${['business', 'release'].includes(recordKind) ? btn('↑', 'record-up', r.id) + btn('↓', 'record-down', r.id) : ''}</div></td></tr>`).join('')}</tbody></table></div>` : empty('データがありません。登録してください。')}` : ''}</section><section class="card space"><h2>この工程の成果物</h2><div class="doc-grid">${Object.entries(
-      reportDefs,
-    )
-      .filter(([k, v]) => v[1] === dataGroup)
-      .map(
-        ([k, v]) =>
-          `<div class="doc-tile"><h3>${E(v[0])}</h3>${btn('自動生成', 'generate-document', k, 'primary')} ${btn('MD出力', 'download-document', k)}</div>`,
-      )
-      .join('')}</div></section>`
+    <>
+      {head(
+        'SHARED PROJECT DATA',
+        '設計・管理データ',
+        '一度登録した情報を複数の成果物で再利用します。',
+        btn('文書生成', 'nav', 'documents', 'primary'),
+      )}
+      <section className="card">
+        <div className="page-head">
+          <div>
+            <h2>プロジェクト共通情報</h2>
+            <p className="muted">計画書・要件定義書・設計書・リリース計画書で共通利用。</p>
+          </div>
+          {btn('共通情報を編集', 'project-info')}
+        </div>
+        <div className="doc-grid">
+          {nonEmpty(
+            projectFields
+              .filter(([k]) => ['purpose', 'scope', 'architecture', 'releaseDate'].includes(k))
+              .map(([k, l]) => (
+                <>
+                  <div className="doc-tile">
+                    <strong>{l}</strong>
+                    <p className="muted">{p.projectInfo[k] || '未設定（要確認）'}</p>
+                  </div>
+                </>
+              )),
+          )}
+        </div>
+      </section>
+      <section className="card space">
+        <h2>工程別の登録データ</h2>
+        <div className="category-tabs">
+          {nonEmpty(
+            Object.entries(documentGroups).map(([k, v]) =>
+              btn(v, 'data-group', k, dataGroup === k ? 'primary' : ''),
+            ),
+          )}
+        </div>
+        {dataGroup === 'requirements' || dataGroup === 'testing' ? (
+          <>
+            <p className="muted space">
+              機能・受入条件、テストケース・実績は専用画面で管理します。{' '}
+              {btn('機能・テストを管理', 'nav', 'documents')}
+            </p>
+          </>
+        ) : (
+          ''
+        )}
+        <div className="category-tabs space">
+          {nonEmpty(
+            kinds.map(([k, v]) =>
+              btn(
+                v.name + ' (' + recordList(p, k).length + ')',
+                'record-kind',
+                k,
+                recordKind === k ? 'primary' : '',
+              ),
+            ),
+          )}
+        </div>
+        {d ? (
+          <>
+            <div className="page-head space">
+              <div>
+                <h2>{d.name}一覧</h2>
+                <p className="muted">関連先はIDで保存され、名称を変更しても参照は維持されます。</p>
+              </div>
+              {btn('＋ ' + d.name, 'new-record', recordKind, 'primary')}
+            </div>
+            {rows.length ? (
+              <>
+                <div className="table-wrap shared-table">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>ID・名称</th>
+                        {nonEmpty(
+                          d.fields.map(([, l]) => (
+                            <>
+                              <th>{l}</th>
+                            </>
+                          )),
+                        )}
+                        <th>操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {nonEmpty(
+                        rows.map((r, i) => (
+                          <>
+                            <tr>
+                              <td>
+                                <strong>{r.code + ' ' + r.name}</strong>
+                              </td>
+                              {nonEmpty(
+                                d.fields.map(([f, , t]) => (
+                                  <>
+                                    <td>
+                                      {t?.startsWith('@')
+                                        ? recordLabel(p, t.slice(1), r[f])
+                                        : r[f] || '未設定'}
+                                    </td>
+                                  </>
+                                )),
+                              )}
+                              <td>
+                                <div className="actions">
+                                  {btn('編集', 'edit-record', r.id)}
+                                  {btn('削除', 'delete-record', r.id, 'danger')}
+                                  {['business', 'release'].includes(recordKind) ? (
+                                    <>
+                                      {btn('↑', 'record-up', r.id)}
+                                      {btn('↓', 'record-down', r.id)}
+                                    </>
+                                  ) : (
+                                    ''
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          </>
+                        )),
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : (
+              empty('データがありません。登録してください。')
+            )}
+          </>
+        ) : (
+          ''
+        )}
+      </section>
+      <section className="card space">
+        <h2>この工程の成果物</h2>
+        <div className="doc-grid">
+          {nonEmpty(
+            Object.entries(reportDefs)
+              .filter(([k, v]) => v[1] === dataGroup)
+              .map(([k, v]) => (
+                <>
+                  <div className="doc-tile">
+                    <h3>{v[0]}</h3>
+                    {btn('自動生成', 'generate-document', k, 'primary')}{' '}
+                    {btn('MD出力', 'download-document', k)}
+                  </div>
+                </>
+              )),
+          )}
+        </div>
+      </section>
+    </>
   );
 }
 function projectInfoEdit(p: Project) {
   return editor(
     'プロジェクト共通情報',
-    projectFields
-      .map(([k, l, t]) => (t === 'date' ? inp(k, l, p.projectInfo[k], 'date') : area(k, l, p.projectInfo[k])))
-      .join(''),
+    nonEmpty(
+      projectFields.map(([k, l, t]) =>
+        t === 'date' ? inp(k, l, p.projectInfo[k], 'date') : area(k, l, p.projectInfo[k]),
+      ),
+    ),
     (f) => persist({ ...p, projectInfo: { ...p.projectInfo, ...textFields(f) } }),
   );
 }
@@ -1211,10 +2037,11 @@ function recordEdit(p: Project, kind: string, id: string) {
   if (id && !old) throw Error('編集対象は最新版で削除されています。入力はJSONに退避できます。');
   return editor(
     (old ? '編集：' : '登録：') + d.name,
-    inp('code', '管理番号', x.code, 'text', true) +
-      inp('name', '名称', x.name, 'text', true) +
-      d.fields
-        .map(([k, l, t]) =>
+    <>
+      {inp('code', '管理番号', x.code, 'text', true)}
+      {inp('name', '名称', x.name, 'text', true)}
+      {nonEmpty(
+        d.fields.map(([k, l, t]) =>
           t?.startsWith('@')
             ? select(
                 k,
@@ -1227,8 +2054,9 @@ function recordEdit(p: Project, kind: string, id: string) {
               : t === 'date'
                 ? inp(k, l, x[k], 'date')
                 : area(k, l, x[k]),
-        )
-        .join(''),
+        ),
+      )}
+    </>,
     async (f) => {
       const n = { ...x, ...textFields(f) };
       await persist({
@@ -1252,12 +2080,14 @@ function featureEdit(p: Project, id: string) {
   if (id && !old) throw Error('編集対象は最新版で削除されています。入力はJSONに退避できます。');
   return editor(
     old ? '機能を編集' : '機能を追加',
-    inp('code', '機能ID', x.code, 'text', true) +
-      inp('name', '機能名', x.name, 'text', true) +
-      inp('actor', '利用者', x.actor) +
-      area('description', '機能概要', x.description) +
-      area('acceptance', '受入条件', x.acceptance) +
-      select('priority', '優先度', simple(['高', '中', '低']), x.priority),
+    <>
+      {inp('code', '機能ID', x.code, 'text', true)}
+      {inp('name', '機能名', x.name, 'text', true)}
+      {inp('actor', '利用者', x.actor)}
+      {area('description', '機能概要', x.description)}
+      {area('acceptance', '受入条件', x.acceptance)}
+      {select('priority', '優先度', simple(['高', '中', '低']), x.priority)}
+    </>,
     async (f) => {
       const n = { ...x, ...textFields(f) };
       const changed =
@@ -1297,18 +2127,20 @@ function caseEdit(p: Project, id: string) {
   if (id && !old) throw Error('編集対象は最新版で削除されています。入力はJSONに退避できます。');
   return editor(
     old ? 'テストケースを編集' : 'テストケースを追加',
-    inp('code', 'ケースID', x.code, 'text', true) +
-      inp('name', '名称', x.name, 'text', true) +
-      select(
+    <>
+      {inp('code', 'ケースID', x.code, 'text', true)}
+      {inp('name', '名称', x.name, 'text', true)}
+      {select(
         'featureId',
         '対象機能',
         p.features.map((f) => [f.id, f.code + ' ' + f.name]),
         x.featureId,
-      ) +
-      select('level', 'テストレベル', simple(testLevels), x.level) +
-      area('steps', '実施手順・入力データ', x.steps) +
-      area('expected', '期待結果（必須）', x.expected) +
-      inp('owner', '担当者', x.owner),
+      )}
+      {select('level', 'テストレベル', simple(testLevels), x.level)}
+      {area('steps', '実施手順・入力データ', x.steps)}
+      {area('expected', '期待結果（必須）', x.expected)}
+      {inp('owner', '担当者', x.owner)}
+    </>,
     async (f) => {
       let n = { ...x, ...textFields(f) };
       if (
@@ -1333,11 +2165,20 @@ function resultEdit(p: Project, id: string) {
   if (!t) throw Error('ケースがありません');
   return editor(
     'テスト結果を記録',
-    `<p><strong>${E(t.code + ' ' + t.name)}</strong></p><p class="muted">手順：${E(t.steps)}<br>期待結果：${E(t.expected)}</p>` +
-      select('status', '判定', simple(testStatuses), t.status) +
-      area('actual', '実績・観察結果（実施時必須）', t.actual) +
-      inp('executedOn', '実施日（実施時必須）', t.executedOn || dateOffset(0), 'date') +
-      area('defect', '不具合ID・残課題・備考', t.defect),
+    <>
+      <p>
+        <strong>{t.code + ' ' + t.name}</strong>
+      </p>
+      <p className="muted">
+        手順：{t.steps}
+        <br />
+        期待結果：{t.expected}
+      </p>
+      {select('status', '判定', simple(testStatuses), t.status)}
+      {area('actual', '実績・観察結果（実施時必須）', t.actual)}
+      {inp('executedOn', '実施日（実施時必須）', t.executedOn || dateOffset(0), 'date')}
+      {area('defect', '不具合ID・残課題・備考', t.defect)}
+    </>,
     async (f) => {
       let n = { ...t, ...textFields(f) };
       if (n.status === '未実施') n = resetResult(n);
@@ -1348,9 +2189,11 @@ function resultEdit(p: Project, id: string) {
 function planEdit(p: Project) {
   return editor(
     'テスト計画の条件',
-    area('environment', '環境・テストデータ', p.testPlan.environment) +
-      area('approach', '実施方針・対象外', p.testPlan.approach) +
-      area('criteria', '終了条件・残存不具合の扱い', p.testPlan.criteria),
+    <>
+      {area('environment', '環境・テストデータ', p.testPlan.environment)}
+      {area('approach', '実施方針・対象外', p.testPlan.approach)}
+      {area('criteria', '終了条件・残存不具合の扱い', p.testPlan.criteria)}
+    </>,
     (f) => persist({ ...p, testPlan: { ...p.testPlan, ...textFields(f) } }),
   );
 }
@@ -1365,9 +2208,12 @@ function generateEdit(p: Project, kind: string, phaseId = '') {
       p.phases[0];
   return editor(
     name + 'の自動生成',
-    `<p class="muted">最新の登録データから生成しました。未入力は要確認と表示されます。新規下書きとして保存するか、既存のローカル下書きを明示的に更新できます。承認済みの文書は上書きしません。</p>` +
-      select('phaseId', '保存先工程', opts(p.phases), preferred.id) +
-      select(
+    <>
+      <p className="muted">
+        最新の登録データから生成しました。未入力は要確認と表示されます。新規下書きとして保存するか、既存のローカル下書きを明示的に更新できます。承認済みの文書は上書きしません。
+      </p>
+      {select('phaseId', '保存先工程', opts(p.phases), preferred.id)}
+      {select(
         'replaceId',
         '保存方法',
         [
@@ -1377,8 +2223,9 @@ function generateEdit(p: Project, kind: string, phaseId = '') {
             .map((a) => [a.id, '既存下書きを更新：' + phaseName(a.phaseId) + ' / ' + a.name]),
         ],
         '',
-      ) +
-      area('body', '生成内容（Markdown・編集可能）', body, 'body'),
+      )}
+      {area('body', '生成内容（Markdown・編集可能）', body, 'body')}
+    </>,
     async (f) => {
       const ph = p.phases.find((x) => x.id === f.get('phaseId')),
         old = p.artifacts.find((a) => a.id === f.get('replaceId'));
@@ -1575,91 +2422,99 @@ function syncDraftActions() {
   $('#loadDialogLatest').disabled = submitting || !activeProject;
 }
 
-function addConflictChoice(
-  name: string,
-  comparison: Comparison,
-  currentControl: DraftControl | undefined,
-  latest: unknown,
-) {
+type ChoiceProps = { name: string; comparison: Comparison; currentControl?: DraftControl; latest: unknown };
+function ConflictChoice({ name, comparison, currentControl, latest }: ChoiceProps) {
   const { mine, label, mineText } = comparison;
-  const fieldset = document.createElement('fieldset');
-  fieldset.className = 'conflict-field';
-  const legend = document.createElement('legend');
-  legend.textContent = label;
-  fieldset.append(legend);
-  const columns = document.createElement('div');
-  columns.className = 'conflict-options';
   const available = canUseDraftValue(currentControl, mine);
-  for (const { title, value, content, useMine } of [
+  const sides = [
     { title: '自分の入力', value: mine, content: mineText ?? draftPreview(null, mine), useMine: true },
     { title: '最新版', value: latest, content: draftPreview(currentControl, latest), useMine: false },
-  ]) {
-    const side = document.createElement('div');
-    const heading = document.createElement('strong');
-    heading.textContent = title;
-    const preview = document.createElement('pre');
-    const truncated = content.length > 2400;
-    preview.textContent = (truncated ? content.slice(0, 2400) + '…' : content) || '（空欄）';
-    const choose = document.createElement('button');
-    choose.type = 'button';
-    choose.className = 'btn';
-    choose.textContent = title + 'を使う';
-    choose.disabled = useMine && !available;
-    choose.addEventListener('click', () => {
-      if (!requireDraft().conflicts.has(name) || submitting) return;
-      if (currentControl) {
-        currentControl.disabled = false;
-        setDraftValue(currentControl, value);
-      }
-      requireDraft().conflicts.delete(name);
-      requireDraft().decisions.set(name, useMine ? 'mine' : 'latest');
-      fieldset.remove();
-      $('#dialogError').textContent = requireDraft().conflicts.size
-        ? '変更が重なった項目ごとに、使う内容を選んでください。'
-        : '選んだ内容を入力欄に反映しました。確認してから保存してください。';
-      syncDraftActions();
-      rememberConflictDraft();
-      (
-        conflictChoices.querySelector<HTMLButtonElement>('button:not(:disabled)') ||
-        currentControl ||
-        $('#editor [type=submit]')
-      ).focus();
-    });
-    side.append(heading, preview, choose);
-    if (truncated) {
-      const full = document.createElement('button');
-      full.type = 'button';
-      full.className = 'btn';
-      full.textContent = title + 'の全文を保存';
-      full.addEventListener('click', () =>
-        download(filename(label + '-' + title) + '.txt', content, 'text/plain'),
-      );
-      side.append(full);
+  ];
+  function choose(value: unknown, useMine: boolean) {
+    const state = requireDraft();
+    if (!state.conflicts.has(name) || submitting) return;
+    if (currentControl) {
+      currentControl.disabled = false;
+      setDraftValue(currentControl, value);
     }
-    if (useMine && !available) {
-      const reason = document.createElement('p');
-      reason.textContent = '最新版で選べない値が含まれています。必要なら入力をJSONに退避してください。';
-      side.append(reason);
-    }
-    columns.append(side);
+    state.conflicts.delete(name);
+    state.decisions.set(name, useMine ? 'mine' : 'latest');
+    renderChoices();
+    $('#dialogError').textContent = state.conflicts.size
+      ? '変更が重なった項目ごとに、使う内容を選んでください。'
+      : '選んだ内容を入力欄に反映しました。確認してから保存してください。';
+    syncDraftActions();
+    rememberConflictDraft();
+    (
+      conflictChoices.querySelector<HTMLButtonElement>('button:not(:disabled)') ||
+      currentControl ||
+      $('#editor [type=submit]')
+    ).focus();
   }
-  fieldset.append(columns);
-  conflictChoices.append(fieldset);
+  return (
+    <fieldset className="conflict-field">
+      <legend>{label}</legend>
+      <div className="conflict-options">
+        {sides.map(({ title, value, content, useMine }) => (
+          <div key={title}>
+            <strong>{title}</strong>
+            <pre>{(content.length > 2400 ? content.slice(0, 2400) + '…' : content) || '（空欄）'}</pre>
+            <button
+              type="button"
+              className="btn"
+              disabled={useMine && !available}
+              onClick={() => choose(value, useMine)}
+            >
+              {title}を使う
+            </button>
+            {content.length > 2400 && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => download(filename(label + '-' + title) + '.txt', content, 'text/plain')}
+              >
+                {title}の全文を保存
+              </button>
+            )}
+            {useMine && !available && (
+              <p>最新版で選べない値が含まれています。必要なら入力をJSONに退避してください。</p>
+            )}
+          </div>
+        ))}
+      </div>
+    </fieldset>
+  );
 }
-
+function renderChoices() {
+  const state = requireDraft();
+  const controls = draftControls();
+  flushSync(() =>
+    choicesRoot.render(
+      [...state.conflicts].map(([name, comparison]) => (
+        <ConflictChoice
+          key={name}
+          name={name}
+          comparison={comparison}
+          currentControl={controls.get(name)}
+          latest={state.base.get(name)}
+        />
+      )),
+    ),
+  );
+}
 function applyLatestDraft(
   latest: ProjectEntry & { data: Project },
   source: ReturnType<typeof draftSnapshot>,
 ) {
   const fresh = requireDraft().build(latest.data);
-  const staged = document.createElement('template');
-  staged.innerHTML = fresh.body;
+  const oldControls = draftControls();
+  mountFields(fresh.body);
   const draft = new Map(source.fields);
   const priorConflicts = new Map<string, Comparison>(source.conflicts);
   const decisions = new Map(source.decisions);
   const labels = new Map(source.labels);
   for (const [name, comparison] of priorConflicts) draft.set(name, comparison.mine);
-  const controls = draftControls(staged.content);
+  const controls = draftControls();
   const base = draftValues(controls);
   const { values, conflicts } = mergeDraftFields(
     new Map(source.base),
@@ -1681,10 +2536,10 @@ function applyLatestDraft(
   requireDraft().needsLatest = false;
   requireDraft().decisions = decisions;
   requireDraft().conflicts.clear();
-  const oldControls = draftControls();
+
   $('#dialogTitle').textContent = fresh.title;
-  $('#dialogBody').replaceChildren(staged.content);
-  conflictChoices.replaceChildren();
+
+  choicesRoot.render(null);
   for (const name of conflicts) {
     const control = controls.get(name);
     const previous = oldControls.get(name);
@@ -1697,8 +2552,8 @@ function applyLatestDraft(
     };
     requireDraft().decisions.delete(name);
     requireDraft().conflicts.set(name, comparison);
-    addConflictChoice(name, comparison, control, base.get(name));
   }
+  renderChoices();
   $('#dialogError').textContent = conflicts.size
     ? '変更が重なった項目ごとに、使う内容を選んでください。'
     : '最新版を読み込み、入力を引き継ぎました。確認してから保存してください。';
@@ -1774,16 +2629,16 @@ async function restoreConflictDraft(requested: string | null) {
       () =>
         editor(
           snapshot.title,
-          [...fields]
-            .map(
-              ([name, value]) =>
-                '<label>' +
-                E(labels.get(name) ?? name) +
-                '<textarea readonly>' +
-                E(draftPreview(null, value)) +
-                '</textarea></label>',
-            )
-            .join(''),
+          nonEmpty(
+            [...fields].map(([name, value]) => (
+              <>
+                <label>
+                  {labels.get(name) ?? name}
+                  <textarea readOnly defaultValue={draftPreview(null, value)} />
+                </label>
+              </>
+            )),
+          ),
           null,
         ),
       snapshot.recipe,
@@ -1818,7 +2673,7 @@ $('#dialog').addEventListener('close', () => {
   if (dialogDraft?.backupStarted) clearConflictBackup();
   dialogDraft = undefined;
   conflictPanel.hidden = true;
-  conflictChoices.replaceChildren();
+  choicesRoot.render(null);
   draftStorageStatus.textContent = '';
   $('#dialogLatest').removeAttribute('href');
   window.removeEventListener('beforeunload', warnBeforeLosingDraft);
@@ -1887,17 +2742,13 @@ $('#importFile').addEventListener('change', async (event) => {
     submitting = false;
   }
 });
-document.addEventListener('change', (e) => {
-  if (e.target instanceof HTMLSelectElement && e.target.id === 'filter') {
-    filter = e.target.value;
-    render();
-  }
-});
-document.addEventListener('click', async (e) => {
-  const b = (e.target as Element).closest<HTMLElement>('[data-action]');
-  if (!b || busy || submitting) return;
-  const a = b.dataset.action ?? '',
-    id = b.dataset.id ?? '';
+for (const button of document.querySelectorAll<HTMLButtonElement>(
+  '.top-inner [data-action],#dialog [data-action="close"]',
+)) {
+  button.addEventListener('click', () => dispatchAction(button.dataset.action ?? '', button.dataset.id));
+}
+async function dispatchAction(a: string, id = '') {
+  if (busy || submitting) return;
   try {
     if (a === 'new-project' || a === 'save-process-template' || a === 'delete-process-template') {
       busy = true;
@@ -2059,7 +2910,7 @@ document.addEventListener('click', async (e) => {
   } catch (err) {
     alert(asError(err).message);
   }
-});
+}
 async function handleWorkspaceAction(action: string, id: string) {
   switch (action) {
     case 'workspace':
@@ -2088,13 +2939,15 @@ async function handleWorkspaceAction(action: string, id: string) {
       return openDialog(() =>
         editor(
           'メンバーを招待',
-          inp('email', 'メールアドレス', '', 'email', true) +
-            select(
+          <>
+            {inp('email', 'メールアドレス', '', 'email', true)}
+            {select(
               'role',
               '権限',
               managedRoles().map((role) => [role, roleName(role)]),
               'viewer',
-            ),
+            )}
+          </>,
           async (form: FormData) => {
             await api(
               '/api/projects/' + requireProject().id + '/invitations',
@@ -2111,15 +2964,15 @@ async function handleWorkspaceAction(action: string, id: string) {
       return openDialog(() =>
         editor(
           'メンバーの権限を変更',
-          '<p>' +
-            E(member.email) +
-            '</p>' +
-            select(
+          <>
+            <p>{member.email}</p>
+            {select(
               'role',
               '権限',
               managedRoles().map((role) => [role, roleName(role)]),
               member.role,
-            ),
+            )}
+          </>,
           async (form: FormData) => {
             await api('/api/projects/' + requireProject().id + '/members/' + id, 'PATCH', {
               role: form.get('role'),
@@ -2151,7 +3004,7 @@ if (sharedMode) {
     }
   });
   $('#projectName').dataset.action = 'workspace';
-  $('#main').textContent = '読み込み中';
+  mainRoot.render('読み込み中');
   openSharedHome().catch((error) => alert(error.message));
 } else render();
 
