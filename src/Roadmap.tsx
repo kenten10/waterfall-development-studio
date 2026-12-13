@@ -6,7 +6,15 @@ const labels: Record<string, string> = {
   next: '次の工程',
   waiting: '待機中',
 };
-export function Roadmap({ project, loadError }: { project: Project; loadError: string }) {
+export function Roadmap({
+  project,
+  loadError,
+  onAction,
+}: {
+  project: Project;
+  loadError: string;
+  onAction: (action: string, id: string) => void;
+}) {
   const { rows, current } = phaseFlow(project);
   const names = new Map(project.phases.map((phase) => [phase.id, phase.name]));
   return (
@@ -23,7 +31,12 @@ export function Roadmap({ project, loadError }: { project: Project; loadError: s
           <ol className="road-grid" role="list">
             {rows.map(({ id, index, role, unmet }) => (
               <li key={id}>
-                <button className={'road-step ' + role} data-action="phase" data-id={id}>
+                <button
+                  className={'road-step ' + role}
+                  onClick={() => onAction('phase', id)}
+                  data-action="phase"
+                  data-id={id}
+                >
                   <span className="step-top">
                     <span className="step-number" aria-hidden="true">
                       {String(index + 1).padStart(2, '0')}
@@ -46,7 +59,12 @@ export function Roadmap({ project, loadError }: { project: Project; loadError: s
       ) : (
         <div className="empty">
           工程がありません。開発プロセスから工程を追加できます。
-          <button className="btn" data-action="nav" data-id="process">
+          <button
+            className="btn"
+            onClick={() => onAction('nav', 'process')}
+            data-action="nav"
+            data-id="process"
+          >
             開発プロセスを開く
           </button>
         </div>

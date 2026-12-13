@@ -6,7 +6,7 @@ for (const asset of ['src/index.html', 'src/style.css', 'backend/schema.sql', 'L
 
 import { build } from 'esbuild';
 await build({
-  entryPoints: ['out/src/app.mjs'],
+  entryPoints: ['out/src/app.js'],
   outfile: 'out/src/browser.mjs',
   bundle: true,
   format: 'esm',

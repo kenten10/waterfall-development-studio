@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { template, validate } from '../src/core.mjs';
 
-const app = await readFile(new URL('../src/app.mjs', import.meta.url), 'utf8');
+const app = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
 const saveFunction = app.slice(app.indexOf('async function save('), app.indexOf('function go('));
 
 function tab(
