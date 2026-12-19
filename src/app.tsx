@@ -95,7 +95,7 @@ const menus = [
   ['settings', '⚙', '設定・連携'],
 ];
 let p: import('./core.mjs').Project,
-  savedData: string | null,
+  savedData: string | null | undefined,
   loadError = '';
 try {
   savedData = sharedMode ? null : localStorage.getItem(key);
@@ -103,7 +103,7 @@ try {
     savedData === null ? template(sharedMode ? 'blank' : 'v', !sharedMode) : validate(JSON.parse(savedData));
 } catch {
   p = template('v', true);
-  loadError = '保存データを読み込めませんでした。JSONバックアップから復元してください。';
+  loadError = '保存データを読み込めないためサンプルを表示しています。設定で原本を退避し、JSONバックアップから復元してください。';
 }
 let page = 'dashboard',
   selected: string | undefined = p.phases[0]?.id,
@@ -177,6 +177,41 @@ const head = (ey: string, title: string, desc: string, actions: ReactNode = null
     </div>
   </>
 );
+// undefined means the initial read failed. null means the key was absent.
+function recoverySnapshot() {
+  if (savedData === undefined) {
+    try {
+      savedData = localStorage.getItem(key);
+    } catch {
+      throw Error('保存データを取得できません。ブラウザの設定を確認してから再試行してください。');
+    }
+  }
+  return savedData;
+}
+
+function confirmReplacement() {
+  if (!loadError) return confirm('現在のプロジェクトを置き換えますか？');
+  const original = recoverySnapshot();
+  // save() compares this snapshot again inside the write lock after confirmation.
+  return confirm(
+    original === null
+      ? '保存先にデータはありません。このプロジェクトを保存しますか？'
+      : '保存先にデータがあります。必要ならキャンセルして「原本を退避」を選んでください。上書きしますか？',
+  );
+}
+
+function exportProject(rescue: boolean) {
+  if (rescue) {
+    if (!loadError) return;
+    const original = recoverySnapshot();
+    if (original === null) throw Error('退避できる保存データがありません。');
+    download('waterfall-original.json', original, 'application/json');
+    return;
+  }
+  if (loadError) throw Error('読み込み失敗中は通常のJSON出力ができません。設定から原本を退避してください。');
+  download(filename(p.name) + '.json', JSON.stringify(p), 'application/json');
+}
+
 async function save(next: import('./core.mjs').Project, allowRecovery = false) {
   if (busy) throw Error('保存中です。完了してから操作してください。');
   if (loadError && !allowRecovery)
@@ -411,7 +446,9 @@ async function openNewProjectDialog() {
           ''
         ) : (
           <>
-            <p className="notice">現在のデータは置き換わります。必要なら先にJSONを出力してください。</p>
+            <p className="notice">
+              現在のデータは置き換わります。必要なら先に{loadError ? '原本を退避' : 'JSONを出力'}してください。
+            </p>
           </>
         )}
       </>,
@@ -426,7 +463,7 @@ async function openNewProjectDialog() {
         if (choice && !saved && !builtInProcessTemplates.some(([id]) => id === choice)) {
           throw Error('工程テンプレートが見つかりません。選び直してください。');
         }
-        if (!confirm('現在のデータを置き換えますか？')) throw Error('作成を中止しました');
+        if (!confirmReplacement()) throw Error('作成を中止しました');
         await persist(projectFromProcess(name, saved?.phases ?? (choice || null)), true);
         go('dashboard');
       },
@@ -510,7 +547,7 @@ function Navigation({ active }: { active: string }) {
 function render() {
   clearPhaseDrag();
   const inWorkspace = sharedMode && (!activeProject || page === 'workspace');
-  $('.header-actions [data-action="export"]').hidden = inWorkspace;
+  $('.header-actions [data-action="export"]').hidden = inWorkspace || !!loadError;
   $('#saveState').hidden = inWorkspace;
   $('#projectName').textContent = inWorkspace ? 'プロジェクト一覧' : p.name;
   if (!inWorkspace && !p.phases.some((phase) => phase.id === selected)) {
@@ -1349,7 +1386,7 @@ function SettingsPage() {
               <div className="muted">全工程・タスク・成果物を移行・復元</div>
             </div>
             <div className="actions">
-              {btn('出力', 'export')}
+              {loadError ? btn('原本を退避', 'rescue-original') : btn('出力', 'export')}
               {btn('読み込み', 'import')}
             </div>
           </div>
@@ -2754,7 +2791,7 @@ $('#importFile').addEventListener('change', async (event) => {
     if (file.size > maxProjectJsonBytes) throw Error('24 MiB以下のJSONを選んでください');
     const data = validate(JSON.parse(await file.text()));
     if (sharedMode) await createSharedProject(data);
-    else if (confirm('現在のプロジェクトを置き換えますか？')) {
+    else if (confirmReplacement()) {
       await persist(data, true);
       go('dashboard');
     }
@@ -2917,7 +2954,8 @@ async function dispatchAction(a: string, id = '') {
         if (confirmDiscardDraft()) $('#dialog').close();
         break;
       case 'export':
-        download(filename(p.name) + '.json', JSON.stringify(p), 'application/json');
+      case 'rescue-original':
+        exportProject(a === 'rescue-original');
         break;
       case 'export-md': {
         const x = p.artifacts.find((a) => a.id === id);
