@@ -1295,7 +1295,7 @@ function generateExtended(p: Project, k: string, day: string) {
         section('期限超過（未完了）', T(p.tasks.filter((t) => t.status !== '完了' && t.end && t.end < day))) +
         section(
           '今後7日間の終了予定（未完了）',
-          T(p.tasks.filter((t) => t.status !== '完了' && t.end >= day && t.end <= last)),
+          T(p.tasks.filter((t) => t.status !== '完了' && t.end >= day && t.end < last)),
         ) +
         section('報告補足', I(['weeklyNotes'])) +
         R('issues') +

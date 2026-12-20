@@ -120,3 +120,14 @@ test('不正な共通データや重複管理番号を拒否', () => {
   p.projectInfo.releaseDate = '2026-02-30';
   assert.throws(() => validate(p), /不正/);
 });
+
+test('週次報告の終了予定は月末をまたいでも当日から7暦日だけ', () => {
+  const p = template();
+  Object.assign(p.tasks[0], { name: '当日締切', end: '2026-12-29' });
+  Object.assign(p.tasks[1], { name: '七日目締切', end: '2027-01-04' });
+  Object.assign(p.tasks[2], { name: '八日目締切', end: '2027-01-05' });
+  const md = generateDocument(p, 'weekly', '2026-12-29');
+  assert.match(md, /当日締切/);
+  assert.match(md, /七日目締切/);
+  assert.doesNotMatch(md, /八日目締切/);
+});
