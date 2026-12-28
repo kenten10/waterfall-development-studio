@@ -16,15 +16,18 @@ test('HTTP配信は埋め込み・スクリプト・HTTPメソッドを制限す
       await exited;
     }
   });
-  const [output] = await once(child.stdout, 'data');
-  const port = String(output).match(/:(\d+)/)[1];
+  const [output] = await Promise.race([
+ once(child.stdout,'data'),
+ once(child,'exit').then(([code])=>{throw Error('Server exited before listening: '+code);})
+ ]);
+  const port = String(output).match(/:(\d+)/)![1];
   const base = `http://127.0.0.1:${port}`;
   for (const path of ['/', '/index.html', '/app.mjs', '/core.mjs', '/style.css']) {
     const response = await fetch(base + path);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('x-frame-options'), 'DENY');
-    assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'none'/);
-    assert.match(response.headers.get('content-security-policy'), /script-src 'self';/);
+    assert.match(response.headers.get('content-security-policy')!, /frame-ancestors 'none'/);
+    assert.match(response.headers.get('content-security-policy')!, /script-src 'self';/);
     assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
     const body = await response.text();
     assert.ok(body.length);
